@@ -1,0 +1,16 @@
+{
+  "name": "JLIJI 第三方站点仓库",
+  "apiVersion": 2,
+  "sources": [
+    {
+      "key": "jliji",
+      "name": "JLIJI",
+      "version": "0.1.0",
+      "minAppVersion": "0.9.2",
+      "description": "JLIJI 图片套图浏览适配",
+      "url": "https://github.com/wuhu13/test/jliji.js",
+      "sha256": "205ede54622e06fecf62036fbb59770d16dbc86538815946aa11433b023dc935",
+      "apiVersion": 2
+    }
+  ]
+}

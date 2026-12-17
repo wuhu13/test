@@ -31,6 +31,7 @@
   const EXCLUDES = { categories: SITE.excludeCategories, tags: SITE.excludeTags };
   const cache = new Map();
   const popularCache = new Map();
+  const videoCache = new Map();
 
   const option = {
     key: 'rating',
@@ -60,115 +61,59 @@
   function hostAllowed(url, domain = SITE.domain) {
     try {
       const u = new URL(url);
-      return u.protocol === 'https:'
-        && !u.username
-        && !u.password
-        && (!u.port || u.port === '443')
-        && (u.hostname === domain || u.hostname.endsWith('.' + domain));
-    } catch (_) {
-      return false;
-    }
+      return u.protocol === 'https:' && !u.username && !u.password && (!u.port || u.port === '443') &&
+        (u.hostname === domain || u.hostname.endsWith('.' + domain));
+    } catch (_) { return false; }
   }
 
   function imageAllowed(url) {
-    try {
-      const u = new URL(String(url || '').trim());
-      return !!Park.url.parse(u.href, u.href, [u.hostname]);
-    } catch (_) {
-      return false;
-    }
+    try { const u = new URL(String(url || '').trim()); return !!Park.url.parse(u.href, u.href, [u.hostname]); } catch (_) { return false; }
   }
 
   function idValue(id) {
     let value;
-    try {
-      value = decodeURIComponent(String(id));
-    } catch (_) {
-      throw Park.error('NOT_FOUND', '图集编号无效');
-    }
-    if (!/^[\p{L}\p{N}_-]{1,240}$/u.test(value)) {
-      throw Park.error('NOT_FOUND', '图集编号无效');
-    }
+    try { value = decodeURIComponent(String(id)); } catch (_) { throw Park.error('NOT_FOUND', '图集编号无效'); }
+    if (!/^[\p{L}\p{N}_-]{1,240}$/u.test(value)) throw Park.error('NOT_FOUND', '图集编号无效');
     return value;
   }
 
   function numberFilter(value) {
     if (value === undefined || value === null || value === '') return '';
-    if (!/^[1-9]\d{0,9}$/.test(String(value))) {
-      throw Park.error('CONFIG', '图片筛选参数无效');
-    }
+    if (!/^[1-9]\d{0,9}$/.test(String(value))) throw Park.error('CONFIG', '图片筛选参数无效');
     return String(value);
   }
 
-  function pageNumber(value) {
-    return Math.max(1, Math.floor(Number(value) || 1));
-  }
-
-  function text(value) {
-    return Park.html.strip(String(value || ''));
-  }
-
-  function title(post) {
-    return text(post && post.title && post.title.rendered)
-      .replace(SITE.titleNoise ? new RegExp(SITE.titleNoise, 'i') : /$^/, '')
-      .trim();
-  }
+  function pageNumber(value) { return Math.max(1, Math.floor(Number(value) || 1)); }
+  function text(value) { return Park.html.strip(String(value || '')); }
+  function title(post) { return text(post && post.title && post.title.rendered).replace(SITE.titleNoise ? new RegExp(SITE.titleNoise, 'i') : /$^/, '').trim(); }
 
   function terms(post, taxonomy) {
-    return ((post._embedded && post._embedded['wp:term']) || [])
-      .flat()
+    return (post._embedded && post._embedded['wp:term'] || []).flat()
       .filter(t => t && t.taxonomy === taxonomy && Number.isInteger(t.id));
   }
 
   function excludes(source) {
     return {
-      categories: [
-        ...EXCLUDES.categories,
-        ...(source.config.blockAI ? SITE.aiCategories : [])
-      ],
-      tags: [
-        ...EXCLUDES.tags,
-        ...(source.config.blockAI ? SITE.aiTags : [])
-      ]
+      categories: [...EXCLUDES.categories, ...(source.config.blockAI ? SITE.aiCategories : [])],
+      tags: [...EXCLUDES.tags, ...(source.config.blockAI ? SITE.aiTags : [])]
     };
   }
 
   function allowed(source, post, filters = {}) {
     if (!post || !Number.isSafeInteger(post.id) || post.id < 1) return false;
-    const categories = post.categories || [];
-    const tags = post.tags || [];
-    const blocked = excludes(source);
-
-    if (categories.some(c => blocked.categories.includes(c))
-      || tags.some(t => blocked.tags.includes(t))) {
-      return false;
-    }
-    if (SITE.categories.length && !SITE.categories.some(c => categories.includes(c))) {
-      return false;
-    }
-    if (SITE.ero && !categories.includes(SITE.ero) && !categories.includes(SITE.nude)) {
-      return false;
-    }
-    if (filters.rating === 'ero' && (!categories.includes(SITE.ero) || categories.includes(SITE.nude))) {
-      return false;
-    }
-    if (filters.rating === 'nude' && !categories.includes(SITE.nude)) {
-      return false;
-    }
-    if (filters.category && !categories.includes(Number(filters.category))) {
-      return false;
-    }
-    if (filters.tag && !tags.includes(Number(filters.tag))) {
-      return false;
-    }
+    const categories = post.categories || [], tags = post.tags || [], blocked = excludes(source);
+    if (categories.some(c => blocked.categories.includes(c)) || tags.some(t => blocked.tags.includes(t))) return false;
+    if (SITE.categories.length && !SITE.categories.some(c => categories.includes(c))) return false;
+    if (SITE.ero && !categories.includes(SITE.ero) && !categories.includes(SITE.nude)) return false;
+    if (filters.rating === 'ero' && (!categories.includes(SITE.ero) || categories.includes(SITE.nude))) return false;
+    if (filters.rating === 'nude' && !categories.includes(SITE.nude)) return false;
+    if (filters.category && !categories.includes(Number(filters.category))) return false;
+    if (filters.tag && !tags.includes(Number(filters.tag))) return false;
     return true;
   }
 
   function images(post) {
-    const doc = Park.html.parse(post.content && post.content.rendered || '');
-    const out = [];
-    const seen = new Set();
-
+    const doc = Park.html.parse(post.content && post.content.rendered || ''), out = [], seen = new Set();
     for (const img of doc.querySelectorAll('img')) {
       const url = Park.html.unescape(
         img.getAttribute('data-src') ||
@@ -178,17 +123,10 @@
       ).trim();
       if (!imageAllowed(url) || !/\.(?:jpe?g|png|webp|gif)$/i.test(new URL(url).pathname)) continue;
       if (!new URL(url).pathname.includes('/wp-content/uploads/')) continue;
-
-      const width = Number(img.getAttribute('width')) || 0;
-      const height = Number(img.getAttribute('height')) || 0;
+      const width = Number(img.getAttribute('width')) || 0, height = Number(img.getAttribute('height')) || 0;
       if ((width && height && Math.max(width, height) < 500) || seen.has(url)) continue;
-
       seen.add(url);
-      out.push({
-        url,
-        ...(width ? { width } : {}),
-        ...(height ? { height } : {})
-      });
+      out.push({ url, ...(width ? { width } : {}), ...(height ? { height } : {}) });
     }
     return out;
   }
@@ -196,14 +134,23 @@
   function remember(post) {
     cache.delete(String(post.id));
     cache.set(String(post.id), { post, time: Date.now() });
-    while (cache.size > 40) {
-      cache.delete(cache.keys().next().value);
-    }
+    while (cache.size > 40) cache.delete(cache.keys().next().value);
   }
 
   // =========================================
   // Cossora HLS 视频识别
   // =========================================
+  function normalizeEscapes(raw) {
+    return String(raw || '')
+      .replace(/\\\//g, '/')
+      .replace(/&amp;/g, '&')
+      .replace(/&#038;/g, '&')
+      .replace(/&#x2F;/gi, '/')
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\u003d/gi, '=')
+      .replace(/\\u002f/gi, '/');
+  }
+
   function validCossoraHls(raw) {
     try {
       const u = new URL(raw, SITE.home);
@@ -217,32 +164,11 @@
     }
   }
 
-  function isCossoraPlayer(url) {
-    try {
-      const u = new URL(url, SITE.home);
-      if (validCossoraHls(u.href)) return false;
-      return u.protocol === 'https:' &&
-        (u.hostname === HLS_HOST || u.hostname.endsWith('.' + HLS_HOST)) &&
-        (!u.port || u.port === '443') &&
-        !u.username && !u.password &&
-        /^\/(?:api-embed|embed|play|v)\/[0-9a-zA-Z_-]+(?:\/)?$/i.test(u.pathname);
-    } catch (_) {
-      return false;
-    }
-  }
-
   function extractHlsUrls(html) {
-    const source = String(html || '')
-      .replace(/\\\//g, '/')
-      .replace(/&amp;/g, '&')
-      .replace(/&#038;/g, '&')
-      .replace(/\\u0026/gi, '&')
-      .replace(/\\u003d/gi, '=');
-
-    const regex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/[^"'<>\\\s]*?\.m3u8(?:\?[^"'<>\\\s]*)?/gi;
+    const source = normalizeEscapes(html);
+    const regex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/[^"'<>\\\s)]*?\.m3u8(?:\?[^"'<>\\\s)]*)?/gi;
     const result = [];
     let match;
-
     while ((match = regex.exec(source))) {
       const url = match[0].replace(/^http:/i, 'https:').replace(/[),;'"]+$/, '');
       if (validCossoraHls(url) && !result.includes(url)) {
@@ -252,84 +178,103 @@
     return result;
   }
 
-  function videoTargets(post) {
-    const html = [
-      post.content?.rendered || '',
-      post.excerpt?.rendered || '',
-      post.meta ? JSON.stringify(post.meta) : '',
-      post.acf ? JSON.stringify(post.acf) : ''
-    ].join('\n');
+  function extractCossoraEmbeds(html) {
+    const source = normalizeEscapes(html);
+    const embeds = [];
+    const seen = new Set();
 
-    const doc = Park.html.parse(html);
+    function pushEmbed(url) {
+      try {
+        const u = new URL(url, SITE.home);
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') return;
+        u.protocol = 'https:';
+        if (u.hostname !== HLS_HOST && !u.hostname.endsWith('.' + HLS_HOST)) return;
+        if (/\.m3u8$/i.test(u.pathname)) return;
+        const clean = u.href;
+        if (!seen.has(clean)) {
+          seen.add(clean);
+          embeds.push(clean);
+        }
+      } catch (_) {}
+    }
+
+    const urlRegex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/(?:api-embed|embed|v|video|player)\/[0-9a-zA-Z_-]+(?:\/[^"'<>\\\s)]*)?/gi;
+    let m;
+    while ((m = urlRegex.exec(source))) {
+      const raw = m[0].replace(/[),;'"]+$/, '');
+      if (!/\.m3u8(?:\?|$)/i.test(raw)) {
+        pushEmbed(raw);
+      }
+    }
+
+    if (!embeds.length && /cossora/i.test(source)) {
+      const uuidRegex = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+      let uMatch;
+      while ((uMatch = uuidRegex.exec(source))) {
+        pushEmbed(`https://${HLS_HOST}/api-embed/${uMatch[0]}`);
+      }
+    }
+
+    return embeds;
+  }
+
+  function extractTargetsFromBlob(blob) {
     const targets = [];
     const seen = new Set();
 
     function add(kind, url) {
       if (!url) return;
-      let absUrl;
-      try {
-        absUrl = new URL(Park.html.unescape(url).trim(), SITE.home).href.replace(/^http:/i, 'https:');
-      } catch (_) {
-        return;
-      }
-      const key = kind + ':' + absUrl;
+      const key = kind + ':' + url;
       if (seen.has(key)) return;
       seen.add(key);
-      targets.push({ id: 'video-' + targets.length, kind, url: absUrl });
+      targets.push({ id: 'video-' + targets.length, kind, url });
     }
 
-    for (const url of extractHlsUrls(html)) {
-      add('hls', url);
+    for (const hls of extractHlsUrls(blob)) {
+      add('hls', hls);
     }
 
-    for (const node of doc.querySelectorAll('video, source, iframe, a[href], [data-src], [data-lazy-src], [data-iframe], [data-video]')) {
-      const attrs = [
-        node.getAttribute('src'),
-        node.getAttribute('data-src'),
-        node.getAttribute('data-lazy-src'),
-        node.getAttribute('data-iframe'),
-        node.getAttribute('data-video'),
-        node.getAttribute('href')
-      ];
-      for (const raw of attrs) {
-        if (!raw) continue;
-        if (validCossoraHls(raw)) {
-          add('hls', raw);
-        } else if (isCossoraPlayer(raw)) {
-          add('frame', raw);
-        }
-      }
-    }
-
-    const cleanHtml = html.replace(/\\\//g, '/').replace(/&amp;/g, '&').replace(/&#038;/g, '&');
-    const frameRegex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/(?:api-embed|embed|play|v)\/[0-9a-zA-Z_-]+(?:\/)?(?:\?[^"'<>\\\s]*)?/gi;
-    let fMatch;
-    while ((fMatch = frameRegex.exec(cleanHtml))) {
-      const fUrl = fMatch[0].replace(/^http:/i, 'https:').replace(/[),;'"]+$/, '');
-      if (!validCossoraHls(fUrl) && !targets.some(t => t.url === fUrl)) {
-        add('frame', fUrl);
-      }
+    for (const emb of extractCossoraEmbeds(blob)) {
+      add('frame', emb);
     }
 
     return targets;
   }
 
-  async function scrapePostVideos(source, post) {
-    const postUrl = hostAllowed(post.link) ? post.link : (SITE.home + '/?p=' + post.id);
-    try {
-      const pageHtml = await source.http.text(postUrl, {
-        headers: { Referer: SITE.home + '/' }
-      });
-      return videoTargets({ content: { rendered: pageHtml } });
-    } catch (_) {
-      return [];
-    }
+  function videoTargets(post) {
+    const blob = [
+      post.content?.rendered || '',
+      post.excerpt?.rendered || '',
+      post.meta ? JSON.stringify(post.meta) : '',
+      post.acf ? JSON.stringify(post.acf) : ''
+    ].join('\n');
+    return extractTargetsFromBlob(blob);
   }
 
-  async function allVideoTargets(source, post) {
+  async function resolvePostVideos(source, post) {
+    const postId = String(post.id);
+    const cached = videoCache.get(postId);
+    if (cached && Date.now() - cached.time < 2 * 60 * 1000) {
+      return cached.targets;
+    }
+
     let targets = videoTargets(post);
     if (!targets.length) {
-      targets = await scrapePostVideos(source, post);
+      const postUrl = hostAllowed(post.link) ? post.link : (SITE.home + '/?p=' + postId);
+      try {
+        const html = await source.http.text(postUrl, {
+          headers: { Referer: SITE.home + '/' }
+        });
+        targets = extractTargetsFromBlob(html);
+      } catch (_) {
+        targets = [];
+      }
+    }
+
+    videoCache.delete(postId);
+    videoCache.set(postId, { time: Date.now(), targets });
+    while (videoCache.size > 30) {
+      videoCache.delete(videoCache.keys().next().value);
     }
     return targets;
   }
@@ -340,11 +285,13 @@
     const media = (post._embedded && post._embedded['wp:featuredmedia'] || [])[0];
     const mediaUrl = media && media.source_url;
     const cover = imageAllowed(mediaUrl) ? mediaUrl : (pages[0] && pages[0].url || '');
-
-    if ((!pages.length && !videos.length) || !title(post)) return null;
+    const hasMeta = (post.categories || []).length > 0 || (post.tags || []).length > 0;
+    if ((!pages.length && !videos.length && !cover && !hasMeta) || !title(post)) return null;
 
     const size = imageAllowed(mediaUrl) ? (media.media_details || {}) : (pages[0] || {});
     const category = terms(post, 'category').map(t => text(t.name)).join(' · ');
+
+    // 修复 1：始终提供稳定的 coverAspect，防止退出阅读器返回列表/详情页重新布局时图片高度塌陷与回弹抖动
     const coverAspect = (size.width > 0 && size.height > 0) ? (size.width / size.height) : 0.72;
 
     return {
@@ -365,74 +312,46 @@
   }
 
   function filtersFor(source, filters = {}) {
-    const blocked = excludes(source);
-    const categories = [...SITE.categories];
+    const blocked = excludes(source), categories = [...SITE.categories];
     const params = {};
-
     if (SITE.ero) {
       const rating = filters.rating || 'all';
-      if (!['all', 'ero', 'nude'].includes(rating)) {
-        throw Park.error('CONFIG', '图片筛选参数无效');
-      }
-      if (rating === 'ero') {
-        categories.push(SITE.ero);
-        blocked.categories.push(SITE.nude);
-      } else if (rating === 'nude') {
-        categories.push(SITE.nude);
-      } else {
-        categories.push(SITE.ero, SITE.nude);
-      }
+      if (!['all', 'ero', 'nude'].includes(rating)) throw Park.error('CONFIG', '图片筛选参数无效');
+      categories.push(...(rating === 'ero' ? [SITE.ero] : rating === 'nude' ? [SITE.nude] : [SITE.ero, SITE.nude]));
+      if (rating === 'ero') blocked.categories.push(SITE.nude);
     }
-
-    const category = numberFilter(filters.category);
-    const tag = numberFilter(filters.tag);
+    const category = numberFilter(filters.category), tag = numberFilter(filters.tag);
     if (category) params.categories = category;
     else if (categories.length) params.categories = categories.join(',');
     if (tag) params.tags = tag;
     if (blocked.categories.length) params.categories_exclude = blocked.categories.join(',');
     if (blocked.tags.length) params.tags_exclude = blocked.tags.join(',');
-
     return params;
   }
 
   async function posts(source, params) {
-    const response = await source.http.get(SITE.api + '/posts', {
-      params: { _embed: 'wp:term,wp:featuredmedia', ...params }
-    });
-
+    const response = await source.http.get(SITE.api + '/posts', { params: { _embed: 'wp:term,wp:featuredmedia', ...params } });
     if (!response.ok) {
       let code;
       try { code = response.json().code; } catch (_) {}
-      if (response.status === 400 && code === 'rest_post_invalid_page_number') {
-        return { data: [], response, ended: true };
-      }
+      if (response.status === 400 && code === 'rest_post_invalid_page_number') return { data: [], response, ended: true };
       throw Park.error('HTTP', 'HTTP ' + response.status, { status: response.status });
     }
-
     const data = response.json();
-    if (!Array.isArray(data)) {
-      throw Park.error('PARSE', '图集数据格式无效');
-    }
+    if (!Array.isArray(data)) throw Park.error('PARSE', '图集数据格式无效');
     data.forEach(remember);
     return { data, response, ended: false };
   }
 
   async function categoryOptions(source, rating = 'all') {
-    const allowedIds = SITE.ero
-      ? (rating === 'ero' ? [SITE.ero] : rating === 'nude' ? [SITE.nude] : [SITE.ero, SITE.nude])
-      : SITE.categories;
-
+    const allowedIds = SITE.ero ? (rating === 'ero' ? [SITE.ero] : rating === 'nude' ? [SITE.nude] : [SITE.ero, SITE.nude]) : SITE.categories;
     const data = [];
     let pages = 1;
     for (let page = 1; page <= pages; page++) {
       const response = source.http.ensureOk(await source.http.get(SITE.api + '/categories', {
         params: {
-          hide_empty: true,
-          per_page: 100,
-          page,
-          orderby: 'count',
-          order: 'desc',
-          ...(allowedIds.length ? { include: allowedIds.join(',') } : {})
+          hide_empty: true, per_page: 100, page, orderby: 'count', order: 'desc',
+          ...(allowedIds.length ? { include: allowedIds.join(',') } : {}),
         }
       }));
       const batch = response.json();
@@ -441,40 +360,18 @@
       pages = headersNumber(response, 'x-wp-totalpages') || 1;
       if (pages > 5) throw Park.error('PARSE', '分类数据格式无效');
     }
-
-    return [
-      { value: '', label: '全部' },
-      ...data
-        .filter(category => Number.isInteger(category.id)
-          && category.count > 0
-          && !SITE.excludeCategories.includes(category.id)
-          && !(source.config.blockAI && SITE.aiCategories.includes(category.id))
-          && (!allowedIds.length || allowedIds.includes(category.id)))
-        .map(category => ({
-          value: String(category.id),
-          label: text(category.name)
-        }))
-    ];
+    return [{ value: '', label: '全部' }, ...data.filter(category => Number.isInteger(category.id) && category.count > 0 &&
+      !SITE.excludeCategories.includes(category.id) && !(source.config.blockAI && SITE.aiCategories.includes(category.id)) &&
+      (!allowedIds.length || allowedIds.includes(category.id)))
+      .map(category => ({ value: String(category.id), label: text(category.name) }))];
   }
 
   async function listing(source, req, filters = {}, extra = {}) {
-    const page = pageNumber(req.page);
-    const query = filtersFor(source, filters);
-    const { data, response, ended } = await posts(source, {
-      per_page: PAGE_SIZE,
-      page,
-      ...query,
-      ...extra
-    });
-
-    const totalPages = headersNumber(response, 'x-wp-totalpages');
-    const total = headersNumber(response, 'x-wp-total');
-
+    const page = pageNumber(req.page), query = filtersFor(source, filters);
+    const { data, response, ended } = await posts(source, { per_page: PAGE_SIZE, page, ...query, ...extra });
+    const totalPages = headersNumber(response, 'x-wp-totalpages'), total = headersNumber(response, 'x-wp-total');
     return {
-      items: data
-        .filter(p => allowed(source, p, filters))
-        .map(item)
-        .filter(Boolean),
+      items: data.filter(p => allowed(source, p, filters)).map(item).filter(Boolean),
       page,
       ...(totalPages !== null ? { totalPages } : {}),
       ...(total !== null ? { total } : {}),
@@ -483,10 +380,8 @@
   }
 
   function popularSlugs(html) {
-    const doc = Park.html.parse(html);
-    const slugs = [];
+    const doc = Park.html.parse(html), slugs = [];
     let links;
-
     if (SITE.key.startsWith('cosplaytele')) {
       const heading = [...doc.querySelectorAll('h3')].find(h => /Popular Cosplay/i.test(Park.html.text(h)));
       const slider = heading && heading.parentElement.nextElementSibling;
@@ -494,92 +389,52 @@
     } else {
       links = SITE.popularSelector ? doc.querySelectorAll(SITE.popularSelector) : [];
     }
-
     for (const link of links) {
       const href = link.getAttribute('href');
       if (!hostAllowed(href)) continue;
       const match = /^\/([^/]+)\/$/.exec(new URL(href).pathname);
       if (!match) continue;
-      try {
-        const slug = idValue(match[1]);
-        if (!slugs.includes(slug)) slugs.push(slug);
-      } catch (_) {}
+      try { const slug = idValue(match[1]); if (!slugs.includes(slug)) slugs.push(slug); } catch (_) {}
     }
-    if (!slugs.length) {
-      throw Park.error('PARSE', '未找到图片推荐或热门列表');
-    }
+    if (!slugs.length) throw Park.error('PARSE', '未找到图片推荐或热门列表');
     return slugs.slice(0, 100);
   }
 
   async function popular(source, req, path) {
-    const filters = req.options || {};
-    const params = filtersFor(source, filters);
-    const cacheKey = path + JSON.stringify(params);
-    const cached = popularCache.get(cacheKey);
-
+    const filters = req.options || {}, params = filtersFor(source, filters);
+    const cacheKey = path + JSON.stringify(params), cached = popularCache.get(cacheKey);
     let ordered;
-    if (cached && Date.now() - cached.time < 60 * 1000) {
-      ordered = cached.items;
-    } else {
-      const html = await source.http.text(SITE.home + path);
-      const slugs = popularSlugs(html);
-      const data = [];
-
+    if (cached && Date.now() - cached.time < 60 * 1000) ordered = cached.items;
+    else {
+      const html = await source.http.text(SITE.home + path), slugs = popularSlugs(html), data = [];
       for (let offset = 0; offset < slugs.length; offset += PAGE_SIZE) {
-        const batch = await posts(source, {
-          per_page: PAGE_SIZE,
-          slug: slugs.slice(offset, offset + PAGE_SIZE).join(','),
-          ...params
-        });
+        const batch = await posts(source, { per_page: PAGE_SIZE, slug: slugs.slice(offset, offset + PAGE_SIZE).join(','), ...params });
         data.push(...batch.data);
       }
-
-      ordered = slugs
-        .map(slug => data.find(p => {
-          try { return decodeURIComponent(p.slug) === slug; } catch (_) { return false; }
-        }))
-        .filter(p => allowed(source, p, filters))
-        .map(item)
-        .filter(Boolean);
-
+      ordered = slugs.map(slug => data.find(p => {
+        try { return decodeURIComponent(p.slug) === slug; } catch (_) { return false; }
+      })).filter(p => allowed(source, p, filters)).map(item).filter(Boolean);
       popularCache.delete(cacheKey);
       popularCache.set(cacheKey, { time: Date.now(), items: ordered });
-      while (popularCache.size > 12) {
-        popularCache.delete(popularCache.keys().next().value);
-      }
+      while (popularCache.size > 12) popularCache.delete(popularCache.keys().next().value);
     }
-
-    const page = pageNumber(req.page);
-    const totalPages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
-    return {
-      items: ordered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
-      page,
-      total: ordered.length,
-      totalPages,
-      hasNext: page < totalPages
-    };
+    const page = pageNumber(req.page), totalPages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
+    return { items: ordered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), page, total: ordered.length, totalPages, hasNext: page < totalPages };
   }
 
   async function getPost(source, value) {
-    const id = idValue(value);
-    const cached = cache.get(id);
+    const id = idValue(value), cached = cache.get(id);
     if (cached && Date.now() - cached.time < 5 * 60 * 1000) {
-      if (!allowed(source, cached.post)) {
-        throw Park.error('BLOCKED', '此图集已被站点的筛选规则屏蔽');
-      }
+      if (!allowed(source, cached.post)) throw Park.error('BLOCKED', '此图集已被站点的筛选规则屏蔽');
       return cached.post;
     }
-
     let post;
     if (/^[1-9]\d{0,14}$/.test(id)) {
-      post = await source.http.json(SITE.api + '/posts/' + id, {
-        params: { _embed: 'wp:term,wp:featuredmedia' }
-      });
+      post = await source.http.json(SITE.api + '/posts/' + id, { params: { _embed: 'wp:term,wp:featuredmedia' } });
     } else {
       const { data } = await posts(source, { slug: id, per_page: 1 });
       post = data[0];
     }
-
     if (!post || !post.id) throw Park.error('NOT_FOUND', '图集不存在');
     if (!allowed(source, post)) throw Park.error('BLOCKED', '此图集已被站点的筛选规则屏蔽');
     if (!item(post)) throw Park.error('NOT_FOUND', '此图集没有可用图片或视频');
@@ -590,10 +445,19 @@
   async function resolveHlsTarget(source, target) {
     if (target.kind === 'hls') return [target.url];
     if (target.kind === 'frame') {
-      const html = await source.http.text(target.url, {
-        headers: { Referer: SITE.home + '/' }
+      const response = await source.http.get(target.url, {
+        headers: {
+          Referer: SITE.home + '/',
+          Origin: SITE.home,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+        }
       });
-      return extractHlsUrls(html);
+      if (!response.ok) return [];
+      const body = response.text();
+      if (/^#EXTM3U/m.test(body)) {
+        return [target.url];
+      }
+      return extractHlsUrls(body);
     }
     return [];
   }
@@ -619,15 +483,15 @@
         format: 'hls',
         preferred: index === 0,
         headers: {
-          Referer: SITE.home + '/',
-          Origin: SITE.home
+          Referer: 'https://' + HLS_HOST + '/',
+          Origin: 'https://' + HLS_HOST
         }
       };
     });
   }
 
   async function getHlsSources(source, post, videoId) {
-    const targets = await allVideoTargets(source, post);
+    const targets = await resolvePostVideos(source, post);
     const target = targets.find(v => v.id === videoId) || targets[0];
     if (!target) throw Park.error('NOT_FOUND', '视频编号不存在');
 
@@ -638,24 +502,30 @@
   }
 
   Park.register({
+    i18n: {
+      "zh-Hant": {
+        "Cosplay 写真图集，支持热门、角色搜索、整套阅读与视频播放": "Cosplay 寫真圖集，支援熱門、角色搜尋、整套閱讀與影片播放",
+        "CosplayTele 增强版": "CosplayTele 增強版"
+      },
+      "en": {
+        "Cosplay 写真图集，支持热门、角色搜索、整套阅读与视频播放": "Cosplay galleries with popular works, character search, full-set viewing and video playback",
+        "CosplayTele 增强版": "CosplayTele Enhanced"
+      }
+    },
     key: SITE.key,
     name: SITE.name,
-    version: '0.1.9',
+    version: '0.2.0',
     minAppVersion: '0.9.2',
-
     type: 'comic',
     category: 'gallery',
-
     color: SITE.color,
-    language: SITE.language,
     description: SITE.description,
     homepage: SITE.home,
-
     domains: [SITE.domain, HLS_HOST],
+    language: SITE.language,
     network: { mode: 'native', vpnHint: true },
-    media: { mode: 'native', origin: SITE.home },
+    // 修复 2：移除全局 media: { mode: 'native' }，避免退出全屏原生媒体/视频播放器时发生窗口焦点/横竖屏切换造成的剧烈屏幕抖动；统一使用 imageHeaders 即可
     imageHeaders: { Referer: SITE.home + '/' },
-
     linkPatterns: [SITE.domain.replace(/\./g, '\\.') + '/([^/?#]+)(?:/|[?#]|$)'],
     idPattern: '^[1-9]\\d{0,14}$',
     defaultFeed: 'popular',
@@ -695,85 +565,50 @@
     },
 
     async comments(value, req = {}) {
-      const raw = idValue(value);
-      const id = /^[1-9]\d{0,14}$/.test(raw) ? raw : String((await getPost(this, raw)).id);
-      const page = pageNumber(req.page);
-      const parent = req.parentId ? numberFilter(req.parentId) : null;
-
+      const raw = idValue(value), id = /^[1-9]\d{0,14}$/.test(raw) ? raw : String((await getPost(this, raw)).id);
+      const page = pageNumber(req.page), parent = req.parentId ? numberFilter(req.parentId) : null;
       const response = await this.http.get(SITE.api + '/comments', {
         params: { post: id, page, per_page: 20, ...(parent ? { parent } : {}) }
       });
-
       if (!response.ok) {
         let code;
         try { code = response.json().code; } catch (_) {}
-        if (response.status === 400 && code === 'rest_comment_invalid_page_number') {
-          return { items: [], hasNext: false };
-        }
+        if (response.status === 400 && code === 'rest_comment_invalid_page_number') return { items: [], hasNext: false };
         this.http.ensureOk(response);
       }
-
       const rows = response.json();
-      if (!Array.isArray(rows) || rows.some(c => !c.id || String(c.post) !== id || typeof c.content?.rendered !== 'string')) {
+      if (!Array.isArray(rows) || rows.some(c => !c.id || String(c.post) !== id || typeof c.content?.rendered !== 'string'))
         throw Park.error('PARSE', '评论数据无效');
-      }
-
-      const items = rows
-        .map(c => ({
-          id: String(c.id),
-          author: {
-            name: String(c.author_name || ''),
-            avatar: c.author_avatar_urls?.['96'] || c.author_avatar_urls?.['48'],
-            url: c.author_url || undefined
-          },
-          body: Park.comments.html(c.content.rendered, SITE.home),
-          date: c.date_gmt ? c.date_gmt + 'Z' : c.date,
-          parentId: c.parent ? String(c.parent) : undefined
-        }))
-        .filter(c => c.body.length);
-
-      const totalPages = headersNumber(response, 'x-wp-totalpages');
-      const total = headersNumber(response, 'x-wp-total');
-      return {
-        items,
-        hasNext: totalPages !== null && page < totalPages,
-        ...(total !== null ? { total } : {})
-      };
+      const items = rows.map(c => ({
+        id: String(c.id),
+        author: {
+          name: String(c.author_name || ''),
+          avatar: c.author_avatar_urls?.['96'] || c.author_avatar_urls?.['48'],
+          url: c.author_url || undefined
+        },
+        body: Park.comments.html(c.content.rendered, SITE.home),
+        date: c.date_gmt ? c.date_gmt + 'Z' : c.date,
+        parentId: c.parent ? String(c.parent) : undefined
+      })).filter(c => c.body.length);
+      const totalPages = headersNumber(response, 'x-wp-totalpages'), total = headersNumber(response, 'x-wp-total');
+      return { items, hasNext: totalPages !== null && page < totalPages, ...(total !== null ? { total } : {}) };
     },
 
     async detail(id) {
-      const post = await getPost(this, id);
-      const entry = item(post);
+      const post = await getPost(this, id), entry = item(post);
       const pages = images(post);
-      // 同步解析视频入口，避免详情页二次异步重排导致退出阅读器时跳动
-      const targets = videoTargets(post);
-      const groups = ['category', 'post_tag']
-        .map(taxonomy => ({
-          namespace: taxonomy === 'category' ? 'category' : 'tag',
-          label: taxonomy === 'category' ? '分类' : '标签',
-          tags: terms(post, taxonomy).map(term => ({
-            name: text(term.name),
-            keyword: '',
-            filters: { [taxonomy === 'category' ? 'category' : 'tag']: String(term.id) }
-          }))
+      const targets = await resolvePostVideos(this, post);
+      const groups = ['category', 'post_tag'].map(taxonomy => ({
+        namespace: taxonomy === 'category' ? 'category' : 'tag',
+        label: taxonomy === 'category' ? '分类' : '标签',
+        tags: terms(post, taxonomy).map(term => ({
+          name: text(term.name),
+          keyword: '',
+          filters: { [taxonomy === 'category' ? 'category' : 'tag']: String(term.id) }
         }))
-        .filter(g => g.tags.length);
+      })).filter(g => g.tags.length);
 
-      const chapters = [];
-      if (pages.length) {
-        chapters.push({
-          id: 'images',
-          title: `整套写真 (${pages.length}P)`
-        });
-      }
-      targets.forEach((v, idx) => {
-        chapters.push({
-          id: v.id,
-          title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频 (点击播放/下载)',
-          mediaKind: 'video'
-        });
-      });
-
+      // 修复 3：合并双轨视频模型，仅保留纯图片章节列表（单章图集设 chapters: null 保持与第二份文件完全一致的原生阅读器退出动画），视频通过标准 videos 字段挂载，杜绝章节切换/双层播放器退场冲突引发的画面大幅度抖动
       const detailVideos = targets.map((v, idx) => ({
         id: v.id,
         title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频',
@@ -784,24 +619,18 @@
       return {
         ...entry,
         url: hostAllowed(post.link) ? post.link : SITE.home,
+        chapters: null,
         authors: [],
-        // 统一使用章节容器，清空缩略图网格，消除安卓退出阅读器时的共享元素坐标计算与高度重排抖动
-        thumbnails: [],
-        chapters: chapters.length ? chapters : null,
-        ...(detailVideos.length ? { videos: detailVideos } : {}),
+        thumbnails: pages.map(page => page.url),
         description: text(post.excerpt && post.excerpt.rendered),
-        tags: groups
+        tags: groups,
+        ...(detailVideos.length ? { videos: detailVideos } : {})
       };
     },
 
-    async chapter(id, chapterId) {
+    async chapter(id) {
       const post = await getPost(this, id);
-      if (chapterId && String(chapterId).startsWith('video-')) {
-        return { pages: [] };
-      }
-      return {
-        pages: images(post)
-      };
+      return { pages: images(post) };
     },
 
     async videos(id, videoId) {
@@ -811,7 +640,7 @@
 
     async webVideo(id, videoId = 'video-0') {
       const post = await getPost(this, id);
-      const targets = await allVideoTargets(this, post);
+      const targets = await resolvePostVideos(this, post);
       const target = targets.find(v => v.id === videoId) || targets[0];
       return {
         url: target ? target.url : (hostAllowed(post.link) ? post.link : SITE.home),
@@ -820,11 +649,12 @@
       };
     }
   });
-
-  Park.enableUpdateSubscriptions(Park.__pending, {
-    "dimensions": [
-      { "key": "search", "label": "搜索关键词", "hint": "输入作品、作者或话题关键词" },
-      { "key": "filter", "label": "标签或作者筛选", "hint": "从详情页标签菜单添加" }
-    ]
-  });
 })();
+
+// 更新订阅维度由本站插件声明，保留原有浏览入口。
+Park.enableUpdateSubscriptions(Park.__pending, {
+  "dimensions": [
+    { "key": "search", "label": "搜索关键词", "hint": "输入作品、作者或话题关键词" },
+    { "key": "filter", "label": "标签或作者筛选", "hint": "从详情页标签菜单添加" }
+  ]
+});

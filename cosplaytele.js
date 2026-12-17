@@ -603,7 +603,7 @@
     },
     key: SITE.key,
     name: SITE.name,
-    version: '0.2.2',
+    version: '0.2.3',
     minAppVersion: '0.9.2',
     type: 'comic',
     category: 'gallery',
@@ -696,8 +696,6 @@
         }))
       })).filter(g => g.tags.length);
 
-      // 关键修复 1：comic 类型插件在宿主 UI 中依赖 chapters 数组渲染章节/视频入口按钮，仅有 videos 字段时在 type:'comic' 下不会显示视频按钮！
-      // 因此必须同时返回 chapters（当存在视频时生成图片章节 + 视频章节）与 videos 数组，才能恢复详情页的“附带视频”入口。
       const chapters = [];
       if (pages.length) {
         chapters.push({
@@ -731,18 +729,15 @@
       };
     },
 
-    // 关键修复 2：避免退出阅读器/视频后画面大幅度抖动
-    // 当从视频章节退出返回详情页时，宿主若误读为空 pages 数组会触发空列表高度塌陷并重新滚动回顶部（产生剧烈抖动）。
-    // 这里统一返回有效图片页（或在纯视频帖时返回封面图占位），消除章节返回时的视口高度突变。
+    // 关键修复：当 chapterId 为 video-0 等视频章节时，必须返回 { pages: [] } 才能触发宿主调用 videos() / webVideo() 进入视频播放器；
+    // 只有非视频章节（如 'images'）才返回图片数组，否则点击视频章节会被当成图片章节打开。
     async chapter(id, chapterId) {
       const post = await getPost(this, id);
-      const pages = images(post);
-      if (pages.length) {
-        return { pages };
+      if (chapterId && String(chapterId).startsWith('video-')) {
+        return { pages: [] };
       }
-      const entry = item(post);
       return {
-        pages: entry && entry.cover ? [{ url: entry.cover }] : []
+        pages: images(post)
       };
     },
 

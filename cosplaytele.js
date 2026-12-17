@@ -880,8 +880,8 @@
       origin: SITE.home
     },*/
     
-    key: SITE.key,
-    name: SITE.name,
+    key: 'cosplaytele_enhanced',
+    name: 'cosplaytele增强版',
     version: '0.1.0',
     minAppVersion: '0.9.2',
 

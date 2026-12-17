@@ -138,7 +138,7 @@
   }
 
   // =========================================
-  // Cossora HLS 视频识别
+  // Cossora HLS 视频识别（优先解析 master_1920p.m3u8 等实际媒体流，index.m3u8 作为备用）
   // =========================================
   function normalizeEscapes(raw) {
     return String(raw || '')
@@ -162,6 +162,18 @@
     } catch (_) {
       return false;
     }
+  }
+
+  function embedFromCossoraUrl(raw) {
+    try {
+      const u = new URL(raw, SITE.home);
+      if (u.hostname !== HLS_HOST && !u.hostname.endsWith('.' + HLS_HOST)) return null;
+      const m = u.pathname.match(/\/(?:api-embed|embed|v|video|player)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-zA-Z_-]+)/i);
+      if (m && m[1]) {
+        return `https://${HLS_HOST}/api-embed/${m[1]}`;
+      }
+    } catch (_) {}
+    return null;
   }
 
   function extractHlsUrls(html) {
@@ -222,20 +234,22 @@
     const targets = [];
     const seen = new Set();
 
-    function add(kind, url) {
+    function add(kind, url, embedUrl) {
       if (!url) return;
       const key = kind + ':' + url;
       if (seen.has(key)) return;
       seen.add(key);
-      targets.push({ id: 'video-' + targets.length, kind, url });
+      targets.push({ id: 'video-' + targets.length, kind, url, ...(embedUrl ? { embedUrl } : {}) });
     }
 
     for (const hls of extractHlsUrls(blob)) {
-      add('hls', hls);
+      const hasToken = /[?&]token=/i.test(hls);
+      const embedUrl = hasToken ? embedFromCossoraUrl(hls) : null;
+      add('hls', hls, embedUrl);
     }
 
     for (const emb of extractCossoraEmbeds(blob)) {
-      add('frame', emb);
+      add('frame', emb, emb);
     }
 
     return targets;
@@ -290,8 +304,6 @@
 
     const size = imageAllowed(mediaUrl) ? (media.media_details || {}) : (pages[0] || {});
     const category = terms(post, 'category').map(t => text(t.name)).join(' · ');
-
-    // 修复 1：始终提供稳定的 coverAspect，防止退出阅读器返回列表/详情页重新布局时图片高度塌陷与回弹抖动
     const coverAspect = (size.width > 0 && size.height > 0) ? (size.width / size.height) : 0.72;
 
     return {
@@ -442,43 +454,124 @@
     return post;
   }
 
-  async function resolveHlsTarget(source, target) {
-    if (target.kind === 'hls') return [target.url];
-    if (target.kind === 'frame') {
-      const response = await source.http.get(target.url, {
-        headers: {
-          Referer: SITE.home + '/',
-          Origin: SITE.home,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-        }
-      });
-      if (!response.ok) return [];
-      const body = response.text();
-      if (/^#EXTM3U/m.test(body)) {
-        return [target.url];
+  // 解析 M3U8 清单内部引用的子播放列表（如 index.m3u8 内部的 master_1920p.m3u8?token=...）
+  function extractRelativeM3u8s(m3u8Text, baseUrl) {
+    const results = [];
+    const lines = String(m3u8Text || '').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (/\.m3u8(?:\?|$)/i.test(line)) {
+        try {
+          const resolved = new URL(line, baseUrl).href;
+          if (validCossoraHls(resolved) && !results.includes(resolved)) {
+            results.push(resolved);
+          }
+        } catch (_) {}
       }
-      return extractHlsUrls(body);
+    }
+    return results;
+  }
+
+  // 若某个 URL 是主入口 index.m3u8（包含 #EXT-X-STREAM-INF），进一步展开并提取其中的 master_1920p.m3u8 等实际媒体流
+  async function expandMasterIfNeeded(source, urls) {
+    const expanded = [];
+    const seen = new Set();
+
+    function addUrl(u) {
+      if (u && !seen.has(u)) {
+        seen.add(u);
+        expanded.push(u);
+      }
+    }
+
+    for (const url of urls) {
+      addUrl(url);
+      if (/\/index\.m3u8/i.test(url)) {
+        try {
+          const res = await source.http.get(url, {
+            headers: {
+              Referer: 'https://' + HLS_HOST + '/',
+              Origin: 'https://' + HLS_HOST
+            }
+          });
+          if (res.ok) {
+            const textBody = res.text();
+            if (/#EXT-X-STREAM-INF/i.test(textBody)) {
+              for (const sub of extractRelativeM3u8s(textBody, url)) {
+                addUrl(sub);
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    return expanded;
+  }
+
+  // 请求 cossora.stream/api-embed/<uuid> 换取带当前客户端 IP 最新 token 的真实 m3u8 列表
+  async function fetchFreshHlsFromEmbed(source, embedUrl) {
+    const response = await source.http.get(embedUrl, {
+      headers: {
+        Referer: SITE.home + '/',
+        Origin: SITE.home,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+      }
+    });
+    if (!response.ok) return [];
+    const body = response.text();
+    let urls = [];
+    if (/^#EXTM3U/m.test(body)) {
+      const subPlaylists = extractRelativeM3u8s(body, embedUrl);
+      urls = subPlaylists.length ? [...subPlaylists, embedUrl] : [embedUrl];
+    } else {
+      urls = extractHlsUrls(body);
+    }
+    return await expandMasterIfNeeded(source, urls);
+  }
+
+  async function resolveHlsTarget(source, target) {
+    const embedEndpoint = target.embedUrl || (target.kind === 'frame' ? target.url : null);
+    if (embedEndpoint) {
+      try {
+        const freshUrls = await fetchFreshHlsFromEmbed(source, embedEndpoint);
+        if (freshUrls.length) return freshUrls;
+      } catch (_) {}
+    }
+    if (target.kind === 'hls') {
+      return await expandMasterIfNeeded(source, [target.url]);
     }
     return [];
   }
 
   function buildHlsStreamList(urls) {
+    // 严格优先 master_1920p.m3u8（实际播放使用的媒体清单），按画质从高到低排列；index.m3u8 排在最后作为备用
     const sorted = [...urls].sort((a, b) => {
+      const aIndex = /\/index\.m3u8/i.test(a);
+      const bIndex = /\/index\.m3u8/i.test(b);
+      if (aIndex && !bIndex) return 1;
+      if (!aIndex && bIndex) return -1;
+
       const aMaster = /master(?:_\d+p)?\.m3u8/i.test(a);
       const bMaster = /master(?:_\d+p)?\.m3u8/i.test(b);
       if (aMaster && !bMaster) return -1;
       if (!aMaster && bMaster) return 1;
+
       const qa = Number((a.match(/(\d+)p\.m3u8/i) || [])[1] || 0);
       const qb = Number((b.match(/(\d+)p\.m3u8/i) || [])[1] || 0);
       return qb - qa;
     });
 
     return sorted.map((url, index) => {
+      const isIndex = /\/index\.m3u8/i.test(url);
       const match = url.match(/(\d+)p\.m3u8/i);
       const quality = match ? Number(match[1]) : 0;
+      const label = quality
+        ? quality + 'P'
+        : (isIndex ? '备用线路 (index)' : '主线路');
       return {
         quality,
-        label: quality ? quality + 'P' : '自动画质',
+        label,
         url,
         format: 'hls',
         preferred: index === 0,
@@ -514,7 +607,7 @@
     },
     key: SITE.key,
     name: SITE.name,
-    version: '0.2.0',
+    version: '0.2.1',
     minAppVersion: '0.9.2',
     type: 'comic',
     category: 'gallery',
@@ -524,7 +617,6 @@
     domains: [SITE.domain, HLS_HOST],
     language: SITE.language,
     network: { mode: 'native', vpnHint: true },
-    // 修复 2：移除全局 media: { mode: 'native' }，避免退出全屏原生媒体/视频播放器时发生窗口焦点/横竖屏切换造成的剧烈屏幕抖动；统一使用 imageHeaders 即可
     imageHeaders: { Referer: SITE.home + '/' },
     linkPatterns: [SITE.domain.replace(/\./g, '\\.') + '/([^/?#]+)(?:/|[?#]|$)'],
     idPattern: '^[1-9]\\d{0,14}$',
@@ -608,12 +700,10 @@
         }))
       })).filter(g => g.tags.length);
 
-      // 修复 3：合并双轨视频模型，仅保留纯图片章节列表（单章图集设 chapters: null 保持与第二份文件完全一致的原生阅读器退出动画），视频通过标准 videos 字段挂载，杜绝章节切换/双层播放器退场冲突引发的画面大幅度抖动
       const detailVideos = targets.map((v, idx) => ({
         id: v.id,
         title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频',
-        cover: entry.cover,
-        ...(v.kind === 'hls' ? { sources: buildHlsStreamList([v.url]) } : {})
+        cover: entry.cover
       }));
 
       return {
@@ -642,8 +732,9 @@
       const post = await getPost(this, id);
       const targets = await resolvePostVideos(this, post);
       const target = targets.find(v => v.id === videoId) || targets[0];
+      const fallbackEmbed = target ? (target.embedUrl || target.url) : (hostAllowed(post.link) ? post.link : SITE.home);
       return {
-        url: target ? target.url : (hostAllowed(post.link) ? post.link : SITE.home),
+        url: fallbackEmbed,
         navigationDomains: [SITE.domain, HLS_HOST],
         frameDomains: [HLS_HOST]
       };

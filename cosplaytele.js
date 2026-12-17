@@ -206,14 +206,21 @@
       if (!/\.(?:jpe?g|png|webp|gif)$/i.test(urlObj.pathname)) continue;
       if (!urlObj.pathname.includes('/wp-content/uploads/')) continue;
 
+      // 仅过滤明显的小图标/表情（如 < 150px），避免把正常的竖屏/横屏预览缩略图误过滤
       const width = Number(img.getAttribute('width')) || 0;
       const height = Number(img.getAttribute('height')) || 0;
-      if (width && height && Math.max(width, height) < 500) continue;
-      if (seen.has(url)) continue;
+      if (width && height && Math.max(width, height) < 150) continue;
 
-      seen.add(url);
+      // 尝试将 WordPress 裁剪缩略图后缀 (-300x450.jpg) 还原为原图 URL 以提高预览清晰度
+      const cleanUrl = url.replace(/-\d+x\d+(?=\.(?:jpe?g|png|webp|gif)$)/i, '');
+      const finalUrl = imageAllowed(cleanUrl) ? cleanUrl : url;
+
+      if (seen.has(finalUrl)) continue;
+      seen.add(finalUrl);
+
       out.push({
-        url,
+        url: finalUrl,
+        thumb: url, // 保留原始小图作为预览缩略图加速加载
         ...(width ? { width } : {}),
         ...(height ? { height } : {})
       });
@@ -650,7 +657,7 @@
   Park.register({
     key: SITE.key,
     name: SITE.name,
-    version: '0.1.4',
+    version: '0.1.5',
     minAppVersion: '0.9.2',
 
     type: 'comic',
@@ -768,12 +775,38 @@
         }))
         .filter(g => g.tags.length);
 
-      // 图片预览列表：有图集则展示全部预览图；纯视频帖子则回退使用封面图预览
-      const previewPages = pages.length
-        ? pages
-        : (entry.cover ? [{ url: entry.cover }] : []);
+      // 1. 完整保留现有的章节/剧集显示逻辑
+      const chapters = [];
+      if (pages.length) {
+        chapters.push({
+          id: 'images',
+          title: `整套写真 (${pages.length}P)`
+        });
+      }
+      targets.forEach((v, idx) => {
+        chapters.push({
+          id: v.id,
+          title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频 (点击播放/下载)',
+          mediaKind: 'video'
+        });
+      });
 
-      // 保留顶层 videos 列表（供支持顶层视频渲染的客户端在详情页展示视频入口，且不占用 chapters 导致预览图被隐藏）
+      // 2. 构造预览图数组：优先使用正文全部图片；若为纯视频帖则回退为封面图
+      const previewSource = pages.length
+        ? pages
+        : (entry.cover ? [{ url: entry.cover, thumb: entry.cover }] : []);
+
+      const previews = previewSource.map((p, index) => ({
+        index,
+        page: index + 1,
+        chapterId: pages.length ? 'images' : undefined, // 关联到写真章节，点击预览图可直接跳转对应页码
+        url: p.url,
+        thumb: p.thumb || p.url,
+        ...(p.width ? { width: p.width } : {}),
+        ...(p.height ? { height: p.height } : {})
+      }));
+
+      // 3. 详情页顶层视频入口
       const detailVideos = targets.map((v, idx) => ({
         id: v.id,
         title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频',
@@ -787,13 +820,10 @@
         authors: [],
         description: text(post.excerpt && post.excerpt.rendered),
         tags: groups,
+        // 只要存在章节（哪怕只有 1 个写真章节或 1 个视频章节）都保留 chapters 显示
+        ...(chapters.length ? { chapters } : {}),
         ...(detailVideos.length ? { videos: detailVideos } : {}),
-        previews: previewPages.map((p, index) => ({
-          index,
-          url: p.url,
-          ...(p.width ? { width: p.width } : {}),
-          ...(p.height ? { height: p.height } : {})
-        }))
+        previews
       };
     },
 

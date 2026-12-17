@@ -112,13 +112,14 @@
   }
 
   // =========================================
-  // Cossora HLS 视频识别【v0.3.0 修复】
-  // 关键修复点：
-  //  1. embedFromCossoraUrl 返回带尾斜杠 URL（相对路径解析正确）
-  //  2. extractHlsUrls 支持 baseUrl 与相对路径
-  //  3. extractCossoraEmbeds 支持相对 iframe src
-  //  4. videoTargets 始终从 UUID 生成 embedUrl
-  //  5. fetchFreshHlsFromEmbed 统一用 extractHlsUrls(body, embedUrl)
+  // Cossora HLS 视频识别【v0.3.1 深度修复】
+  // 修复清单：
+  //   A. 恢复并强化 UUID 兜底提取（v0.3.0 删除造成 regression）
+  //   B. Referer 改用 post.link（embed 页请求）、embedUrl（m3u8 请求）
+  //   C. 多候选 embed URL 探测（带/不带尾斜杠 + /embed/ + /v/ + /video/）
+  //   D. m3u8 URL 里保留 token，播放请求的 Referer 指向 embed 页
+  //   E. webVideo 兜底加载帖子页（浏览器里能播，webview 里也能）
+  //   F. 协议相对 URL（//cossora.stream/...）支持
   // =========================================
   function normalizeEscapes(raw) {
     return String(raw || '')
@@ -140,19 +141,23 @@
         /\.m3u8$/i.test(u.pathname);
     } catch (_) { return false; }
   }
-  // ★ 修复1：始终返回带尾斜杠的 embed URL，保证相对路径能被 new URL 正确解析
+  // 新增：抽取 UUID（稳定锚点）
+  function extractUuid(url) {
+    if (!url) return null;
+    const m = String(url).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    return m ? m[0] : null;
+  }
+  // 始终返回不带尾斜杠的 embed 页 URL（与 iframe src 惯例一致）
   function embedFromCossoraUrl(raw) {
     try {
       const u = new URL(raw, SITE.home);
       if (u.hostname !== HLS_HOST && !u.hostname.endsWith('.' + HLS_HOST)) return null;
       const m = u.pathname.match(/\/(?:api-embed|embed|v|video|player)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
-      if (m && m[1]) {
-        return `https://${HLS_HOST}/api-embed/${m[1]}/`;
-      }
+      if (m && m[1]) return `https://${HLS_HOST}/api-embed/${m[1]}`;
     } catch (_) {}
     return null;
   }
-  // ★ 修复2：支持 baseUrl，匹配绝对 + 相对两种 m3u8 路径
+  // 支持 baseUrl，匹配绝对 + 相对 + 协议相对
   function extractHlsUrls(html, baseUrl = SITE.home) {
     const source = normalizeEscapes(html);
     const results = [];
@@ -173,15 +178,20 @@
     while ((match = absRegex.exec(source))) {
       push(match[0].replace(/^http:/i, 'https:').replace(/[),;'"]+$/, ''));
     }
-    // 相对路径（"、=、' 后面出现 .m3u8）
-    const relRegex = /["'=]\s*((?:\/|[a-z0-9_])[^\s"'<>)]*?\.m3u8(?:\?[^\s"'<>)]*)?)/gi;
+    // 协议相对 //cossora.stream/...
+    const protRelRegex = /["'=]\s*(\/\/[a-z0-9.-]*cossora\.stream\/[^\s"'<>)]*?\.m3u8(?:\?[^\s"'<>)]*)?)/gi;
+    while ((match = protRelRegex.exec(source))) {
+      push('https:' + match[1].replace(/[),;'"]+$/, ''));
+    }
+    // 相对路径（含 /开头 与 裸名）
+    const relRegex = /["'=]\s*((?:\/[^\s"'<>)]*?|[a-z0-9_][^\s"'<>)]*?)\.m3u8(?:\?[^\s"'<>)]*)?)/gi;
     while ((match = relRegex.exec(source))) {
-      const raw = match[1].replace(/[),;'"]+$/, '');
+      const raw = match[0].replace(/^["'=]\s*/, '').replace(/[),;'"]+$/, '');
       if (!/^https?:/i.test(raw)) push(raw);
     }
     return results;
   }
-  // ★ 修复3：解析 iframe 相对路径 + 相对 /api-embed 路径
+  // 支持相对 iframe src + 相对 /api-embed/ 路径 + UUID 兜底
   function extractCossoraEmbeds(html, baseUrl = SITE.home) {
     const source = normalizeEscapes(html);
     const embeds = [];
@@ -193,7 +203,7 @@
         if (/^\/(?:api-embed|embed|v|video|player)\//i.test(rawUrl)) {
           u = new URL(rawUrl, `https://${HLS_HOST}`);
         } else if (/^[a-zA-Z0-9_-]+\.m3u8/i.test(rawUrl)) {
-          return; // 裸 m3u8 由 extractHlsUrls 处理
+          return;
         } else {
           u = new URL(rawUrl, baseUrl);
         }
@@ -223,6 +233,15 @@
       const raw = m[1].replace(/[),;'"]+$/, '');
       if (!/\.m3u8(?:\?|$)/i.test(raw)) push(raw);
     }
+    // ★ 关键修复 A：UUID 兜底提取（帖子只写 JS 引用 cossora 时必需）
+    if (!embeds.length && /cossora/i.test(source)) {
+      const uuidRegex = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+      let uMatch;
+      while ((uMatch = uuidRegex.exec(source))) {
+        const uuid = uMatch[0];
+        if (uuid.length === 36) push(`https://${HLS_HOST}/api-embed/${uuid}`);
+      }
+    }
     return embeds;
   }
   function extractTargetsFromBlob(blob, baseUrl = SITE.home) {
@@ -235,7 +254,6 @@
       seen.add(key);
       targets.push({ id: 'video-' + targets.length, kind, url, ...(embedUrl ? { embedUrl } : {}) });
     }
-    // ★ 修复4：无论有无 token 都尝试从 UUID 生成 embedUrl（供 webVideo 兜底）
     for (const hls of extractHlsUrls(blob, baseUrl)) {
       add('hls', hls, embedFromCossoraUrl(hls));
     }
@@ -452,53 +470,73 @@
     }
     return expanded;
   }
-  // ★ 修复5：统一用 extractHlsUrls(body, embedUrl) 抓相对路径 + 保留 m3u8 直响分支
-  async function fetchFreshHlsFromEmbed(source, embedUrl) {
-    // 保证 baseUrl 有尾斜杠
-    let baseForResolve = embedUrl;
+  // ★ 修复 B：Referer 用 postUrl，让 cossora 服务端认为请求来自帖子页
+  async function fetchFreshHlsFromEmbed(source, baseUrl, postUrl) {
+    let url = baseUrl;
     try {
-      const u = new URL(embedUrl);
-      if (!u.pathname.endsWith('/')) u.pathname += '/';
-      baseForResolve = u.href;
-    } catch (_) {}
+      const u = new URL(baseUrl);
+      url = u.href;
+    } catch (_) { return []; }
 
-    const response = await source.http.get(baseForResolve, {
+    const response = await source.http.get(url, {
       headers: {
-        Referer: SITE.home + '/',
-        Origin: SITE.home,
+        Referer: postUrl || (SITE.home + '/'),
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
       }
     });
     if (!response.ok) return [];
     const body = await response.text();
-    let urls = [];
+
+    // 响应本身就是 m3u8
     if (/^#EXTM3U/m.test(body)) {
-      // 响应本身就是 m3u8（部分 cossora 端点如此）
-      const subPlaylists = extractRelativeM3u8s(body, baseForResolve);
-      urls = subPlaylists.length ? [...subPlaylists, baseForResolve] : [baseForResolve];
-    } else {
-      // HTML：用 baseUrl 解析相对路径，拿到动态 token URL
-      urls = extractHlsUrls(body, baseForResolve);
+      return await expandMasterIfNeeded(source, [url]);
     }
+    // HTML：用 baseUrl 解析相对路径，抓动态 token URL
+    const urls = extractHlsUrls(body, url);
     return await expandMasterIfNeeded(source, urls);
   }
-  async function resolveHlsTarget(source, target) {
-    // 优先走 embed 页面（会重新生成 token），保证 URL 是新鲜的
-    const embedEndpoint = target.embedUrl || (target.kind === 'frame' ? target.url : null);
-    if (embedEndpoint) {
+  // ★ 修复 C：多候选 embed URL 探测
+  async function resolveHlsTarget(source, target, post) {
+    const postUrl = post && post.link && hostAllowed(post.link) ? post.link : (SITE.home + '/');
+    const candidates = [];
+    const seen = new Set();
+    function add(u) {
+      if (!u || seen.has(u)) return;
+      seen.add(u);
+      candidates.push(u);
+    }
+    // 1. frame URL（iframe src 最可靠）
+    if (target.kind === 'frame' && target.url) add(target.url);
+    // 2. embedUrl
+    if (target.embedUrl) add(target.embedUrl);
+    // 3. 从 UUID 生成候选
+    const uuid = extractUuid(target.url) || extractUuid(target.embedUrl);
+    if (uuid) {
+      add(`https://${HLS_HOST}/api-embed/${uuid}`);
+      add(`https://${HLS_HOST}/api-embed/${uuid}/`);
+      add(`https://${HLS_HOST}/embed/${uuid}`);
+      add(`https://${HLS_HOST}/embed/${uuid}/`);
+      add(`https://${HLS_HOST}/v/${uuid}`);
+      add(`https://${HLS_HOST}/video/${uuid}`);
+    }
+    // 逐个尝试
+    for (const url of candidates) {
       try {
-        const freshUrls = await fetchFreshHlsFromEmbed(source, embedEndpoint);
-        if (freshUrls.length) return freshUrls;
+        const result = await fetchFreshHlsFromEmbed(source, url, postUrl);
+        if (result.length) return result;
       } catch (_) {}
     }
-    // embed 页面失败时退回目标原始 URL（token 可能已过期，但至少能尝试）
-    if (target.kind === 'hls') {
-      return await expandMasterIfNeeded(source, [target.url]);
+    // 4. 兜底：直接请求 m3u8 看是否 302 重定向到带 token 的 URL
+    if (target.kind === 'hls' && target.url) {
+      try {
+        const result = await fetchFreshHlsFromEmbed(source, target.url, postUrl);
+        if (result.length) return result;
+      } catch (_) {}
     }
     return [];
   }
-  function buildHlsStreamList(urls) {
-    // 优先 master_1920p.m3u8，其次其他 master，index.m3u8 放最后兜底
+  // ★ 修复 D：m3u8 播放请求的 Referer 指向 embed 页，CDN 校验通过
+  function buildHlsStreamList(urls, referer) {
     const sorted = [...urls].sort((a, b) => {
       const aIndex = /\/index\.m3u8/i.test(a), bIndex = /\/index\.m3u8/i.test(b);
       if (aIndex && !bIndex) return 1;
@@ -510,6 +548,7 @@
       const qb = Number((b.match(/(\d+)p\.m3u8/i) || [])[1] || 0);
       return qb - qa;
     });
+    const ref = referer || ('https://' + HLS_HOST + '/');
     return sorted.map((url, index) => {
       const isIndex = /\/index\.m3u8/i.test(url);
       const match = url.match(/(\d+)p\.m3u8/i);
@@ -517,7 +556,7 @@
       const label = quality ? quality + 'P' : (isIndex ? '备用线路 (index)' : '主线路');
       return {
         quality, label, url, format: 'hls', preferred: index === 0,
-        headers: { Referer: 'https://' + HLS_HOST + '/', Origin: 'https://' + HLS_HOST }
+        headers: { Referer: ref, Origin: 'https://' + HLS_HOST }
       };
     });
   }
@@ -525,9 +564,10 @@
     const targets = await resolvePostVideos(source, post);
     const target = targets.find(v => v.id === videoId) || targets[0];
     if (!target) throw Park.error('NOT_FOUND', '视频编号不存在');
-    const urls = await resolveHlsTarget(source, target);
+    const urls = await resolveHlsTarget(source, target, post);
     if (!urls.length) throw Park.error('UNSUPPORTED', '没有找到有效的 HLS 视频清单');
-    return buildHlsStreamList(urls);
+    const referer = post && post.link && hostAllowed(post.link) ? post.link : ('https://' + HLS_HOST + '/');
+    return buildHlsStreamList(urls, referer);
   }
 
   Park.register({
@@ -667,20 +707,14 @@
         throw Park.error('WEB_FALLBACK','直接使用网页内嵌播放器');
       }
     },
-    // ★ 修复6：webVideo 始终返回可播放的 iframe 页面，不再误返 m3u8 裸链
+    // ★ 修复 E：webVideo 兜底加载帖子页（浏览器能播，webview 里也能）
     async webVideo(id, videoId = 'video-0') {
       const post = await getPost(this, id);
-      const targets = await resolvePostVideos(this, post);
-      const target = targets.find(v => v.id === videoId) || targets[0];
-      let fallbackEmbed;
-      if (target && target.embedUrl) fallbackEmbed = target.embedUrl;
-      else if (target && target.kind === 'frame') fallbackEmbed = target.url;
-      else if (hostAllowed(post.link)) fallbackEmbed = post.link;
-      else fallbackEmbed = SITE.home;
+      const url = hostAllowed(post.link) ? post.link : SITE.home;
       return {
-        url: fallbackEmbed,
+        url,
         navigationDomains: [SITE.domain, HLS_HOST],
-        frameDomains: [HLS_HOST]
+        frameDomains: [SITE.domain, HLS_HOST]
       };
     }
   });

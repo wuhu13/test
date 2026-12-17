@@ -164,7 +164,6 @@
     return true;
   }
 
-  // 完全对齐官方 source 4 的图片提取逻辑（兼容 data-src / src，严格校验路径与尺寸）
   function images(post) {
     const doc = Park.html.parse(post.content && post.content.rendered || '');
     const out = [];
@@ -226,7 +225,7 @@
         (u.hostname === HLS_HOST || u.hostname.endsWith('.' + HLS_HOST)) &&
         (!u.port || u.port === '443') &&
         !u.username && !u.password &&
-        /^\/(?:api-embed|embed)\/[0-9a-zA-Z_-]+(?:\/)?$/i.test(u.pathname);
+        /^\/(?:api-embed|embed|play|v)\/[0-9a-zA-Z_-]+(?:\/)?$/i.test(u.pathname);
     } catch (_) {
       return false;
     }
@@ -240,12 +239,12 @@
       .replace(/\\u0026/gi, '&')
       .replace(/\\u003d/gi, '=');
 
-    const regex = /https:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/[^"'<>\\\s]*?\.m3u8(?:\?[^"'<>\\\s]*)?/gi;
+    const regex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/[^"'<>\\\s]*?\.m3u8(?:\?[^"'<>\\\s]*)?/gi;
     const result = [];
     let match;
 
     while ((match = regex.exec(source))) {
-      const url = match[0].replace(/[),;'"]+$/, '');
+      const url = match[0].replace(/^http:/i, 'https:').replace(/[),;'"]+$/, '');
       if (validCossoraHls(url) && !result.includes(url)) {
         result.push(url);
       }
@@ -269,7 +268,7 @@
       if (!url) return;
       let absUrl;
       try {
-        absUrl = new URL(Park.html.unescape(url).trim(), SITE.home).href;
+        absUrl = new URL(Park.html.unescape(url).trim(), SITE.home).href.replace(/^http:/i, 'https:');
       } catch (_) {
         return;
       }
@@ -303,15 +302,35 @@
     }
 
     const cleanHtml = html.replace(/\\\//g, '/').replace(/&amp;/g, '&').replace(/&#038;/g, '&');
-    const frameRegex = /https:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/(?:api-embed|embed)\/[0-9a-zA-Z_-]+(?:\/)?(?:\?[^"'<>\\\s]*)?/gi;
+    const frameRegex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/(?:api-embed|embed|play|v)\/[0-9a-zA-Z_-]+(?:\/)?(?:\?[^"'<>\\\s]*)?/gi;
     let fMatch;
     while ((fMatch = frameRegex.exec(cleanHtml))) {
-      const fUrl = fMatch[0].replace(/[),;'"]+$/, '');
+      const fUrl = fMatch[0].replace(/^http:/i, 'https:').replace(/[),;'"]+$/, '');
       if (!validCossoraHls(fUrl) && !targets.some(t => t.url === fUrl)) {
         add('frame', fUrl);
       }
     }
 
+    return targets;
+  }
+
+  async function scrapePostVideos(source, post) {
+    const postUrl = hostAllowed(post.link) ? post.link : (SITE.home + '/?p=' + post.id);
+    try {
+      const pageHtml = await source.http.text(postUrl, {
+        headers: { Referer: SITE.home + '/' }
+      });
+      return videoTargets({ content: { rendered: pageHtml } });
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function allVideoTargets(source, post) {
+    let targets = videoTargets(post);
+    if (!targets.length) {
+      targets = await scrapePostVideos(source, post);
+    }
     return targets;
   }
 
@@ -607,7 +626,7 @@
   }
 
   async function getHlsSources(source, post, videoId) {
-    const targets = videoTargets(post);
+    const targets = await allVideoTargets(source, post);
     const target = targets.find(v => v.id === videoId) || targets[0];
     if (!target) throw Park.error('NOT_FOUND', '视频编号不存在');
 
@@ -725,7 +744,7 @@
       const post = await getPost(this, id);
       const entry = item(post);
       const pages = images(post);
-      const targets = videoTargets(post);
+      const targets = await allVideoTargets(this, post);
       const groups = ['category', 'post_tag']
         .map(taxonomy => ({
           namespace: taxonomy === 'category' ? 'category' : 'tag',
@@ -738,7 +757,9 @@
         }))
         .filter(g => g.tags.length);
 
-      // 构造章节/剧集：当存在附带视频时保留多章节；若仅有图片则对齐官方 source 4 返回 chapters: null 以激活详情页缩略图网格
+      // 核心修复：恢复第一版 [source: 2] 的 chapters 结构，并保留 thumbnails 预览
+      // HentaiPark 规则：在 type: 'comic' 模式下，视频入口必须作为带 mediaKind: 'video' 的 chapter 项注册，
+      // 这样点击视频章节时客户端才会调用 videos(id, chapterId) / webVideo(id, chapterId)，而不是当成漫画图片章节去读 pages！
       const chapters = [];
       if (pages.length) {
         chapters.push({
@@ -765,16 +786,16 @@
         ...entry,
         url: hostAllowed(post.link) ? post.link : SITE.home,
         authors: [],
-        // 对齐官方 source 4：thumbnails 直接由 images(post).map(page => page.url) 生成
         thumbnails: pages.map(page => page.url),
-        // 当有多个章节（图片+视频或多视频）时展示章节列表；纯单套图集时设为 null（对齐官方 source 4，确保客户端渲染 thumbnails 预览网格）
-        chapters: chapters.length > 1 ? chapters : null,
+        // 当存在视频时，保留多章节列表使客户端走视频播放器通道；纯图集时设为 null 显示缩略图网格
+        chapters: targets.length ? chapters : null,
         ...(detailVideos.length ? { videos: detailVideos } : {}),
         description: text(post.excerpt && post.excerpt.rendered),
         tags: groups
       };
     },
 
+    // 对齐第一版 [source: 2]：纯图片章节返回 images(post)，视频章节由客户端通过 mediaKind: 'video' 路由至 videos/webVideo
     async chapter(id, chapterId) {
       const post = await getPost(this, id);
       if (chapterId && String(chapterId).startsWith('video-')) {
@@ -792,7 +813,7 @@
 
     async webVideo(id, videoId = 'video-0') {
       const post = await getPost(this, id);
-      const targets = videoTargets(post);
+      const targets = await allVideoTargets(this, post);
       const target = targets.find(v => v.id === videoId) || targets[0];
       return {
         url: target ? target.url : (hostAllowed(post.link) ? post.link : SITE.home),

@@ -345,6 +345,7 @@
 
     const size = imageAllowed(mediaUrl) ? (media.media_details || {}) : (pages[0] || {});
     const category = terms(post, 'category').map(t => text(t.name)).join(' · ');
+    const coverAspect = (size.width > 0 && size.height > 0) ? (size.width / size.height) : 0.72;
 
     return {
       id: String(post.id),
@@ -353,7 +354,7 @@
       pages: pages.length,
       uploaded: post.date || '',
       category,
-      ...(size.width > 0 && size.height > 0 ? { coverAspect: size.width / size.height } : {}),
+      coverAspect,
       tags: terms(post, 'post_tag').map(t => text(t.name))
     };
   }
@@ -639,7 +640,7 @@
   Park.register({
     key: SITE.key,
     name: SITE.name,
-    version: '0.1.7',
+    version: '0.1.9',
     minAppVersion: '0.9.2',
 
     type: 'comic',
@@ -744,7 +745,8 @@
       const post = await getPost(this, id);
       const entry = item(post);
       const pages = images(post);
-      const targets = await allVideoTargets(this, post);
+      // 同步解析视频入口，避免详情页二次异步重排导致退出阅读器时跳动
+      const targets = videoTargets(post);
       const groups = ['category', 'post_tag']
         .map(taxonomy => ({
           namespace: taxonomy === 'category' ? 'category' : 'tag',
@@ -757,9 +759,6 @@
         }))
         .filter(g => g.tags.length);
 
-      // 核心修复：恢复第一版 [source: 2] 的 chapters 结构，并保留 thumbnails 预览
-      // HentaiPark 规则：在 type: 'comic' 模式下，视频入口必须作为带 mediaKind: 'video' 的 chapter 项注册，
-      // 这样点击视频章节时客户端才会调用 videos(id, chapterId) / webVideo(id, chapterId)，而不是当成漫画图片章节去读 pages！
       const chapters = [];
       if (pages.length) {
         chapters.push({
@@ -786,16 +785,15 @@
         ...entry,
         url: hostAllowed(post.link) ? post.link : SITE.home,
         authors: [],
-        thumbnails: pages.map(page => page.url),
-        // 当存在视频时，保留多章节列表使客户端走视频播放器通道；纯图集时设为 null 显示缩略图网格
-        chapters: targets.length ? chapters : null,
+        // 统一使用章节容器，清空缩略图网格，消除安卓退出阅读器时的共享元素坐标计算与高度重排抖动
+        thumbnails: [],
+        chapters: chapters.length ? chapters : null,
         ...(detailVideos.length ? { videos: detailVideos } : {}),
         description: text(post.excerpt && post.excerpt.rendered),
         tags: groups
       };
     },
 
-    // 对齐第一版 [source: 2]：纯图片章节返回 images(post)，视频章节由客户端通过 mediaKind: 'video' 路由至 videos/webVideo
     async chapter(id, chapterId) {
       const post = await getPost(this, id);
       if (chapterId && String(chapterId).startsWith('video-')) {

@@ -1,3 +1,4 @@
+/* 由 tools/build_gallery_sources.mjs 生成；请修改模板与站点配置。 */
 (function () {
   'use strict';
   const SITE = {
@@ -8,7 +9,7 @@
     "api": "https://cosplaytele.com/wp-json/wp/v2",
     "color": "#E94F93",
     "language": "en",
-    "description": "Cosplay 写真图集，支持热门、角色搜索与视频播放",
+    "description": "Cosplay 写真图集，支持热门、角色搜索、整套阅读与视频播放",
     "ero": 194,
     "nude": 193,
     "categories": [],
@@ -204,6 +205,109 @@
     }
   }
 
+  // =========================================
+  // Cossora HLS 视频识别
+  // =========================================
+  function isCossoraPlayer(url) {
+    try {
+      const u = new URL(url, SITE.home);
+      return u.protocol === 'https:' &&
+        (u.hostname === HLS_HOST || u.hostname.endsWith('.' + HLS_HOST)) &&
+        (!u.port || u.port === '443') &&
+        !u.username && !u.password &&
+        /^\/(?:api-embed|embed)\/[0-9a-zA-Z_-]+/i.test(u.pathname);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function validCossoraHls(raw) {
+    try {
+      const u = new URL(raw);
+      return u.protocol === 'https:' &&
+        (u.hostname === HLS_HOST || u.hostname.endsWith('.' + HLS_HOST)) &&
+        (!u.port || u.port === '443') &&
+        !u.username && !u.password &&
+        /\.m3u8$/i.test(u.pathname);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function extractHlsUrls(html) {
+    const source = String(html || '')
+      .replace(/\\\//g, '/')
+      .replace(/&amp;/g, '&')
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\u003d/gi, '=');
+
+    const regex = /https:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/[^"'<>\\\s]*?\.m3u8(?:\?[^"'<>\\\s]*)?/gi;
+    const result = [];
+    let match;
+
+    while ((match = regex.exec(source))) {
+      const url = match[0].replace(/[),;]+$/, '');
+      if (validCossoraHls(url) && !result.includes(url)) {
+        result.push(url);
+      }
+    }
+    return result;
+  }
+
+  function videoTargets(post) {
+    const html = post.content?.rendered || '';
+    const doc = Park.html.parse(html);
+    const targets = [];
+    const seen = new Set();
+
+    function add(kind, url) {
+      if (!url) return;
+      let absUrl;
+      try {
+        absUrl = new URL(Park.html.unescape(url).trim(), SITE.home).href;
+      } catch (_) {
+        return;
+      }
+      const key = kind + ':' + absUrl;
+      if (seen.has(key)) return;
+      seen.add(key);
+      targets.push({ id: 'video-' + targets.length, kind, url: absUrl });
+    }
+
+    for (const node of doc.querySelectorAll('iframe, video, video source, a[href], [data-src], [data-iframe]')) {
+      const raw =
+        node.getAttribute('src') ||
+        node.getAttribute('data-src') ||
+        node.getAttribute('data-lazy-src') ||
+        node.getAttribute('data-iframe') ||
+        node.getAttribute('href') || '';
+
+      if (!raw) continue;
+      if (isCossoraPlayer(raw)) {
+        add('frame', raw);
+      } else if (validCossoraHls(raw)) {
+        add('hls', raw);
+      }
+    }
+
+    const cleanHtml = html.replace(/\\\//g, '/').replace(/&amp;/g, '&');
+    const frameRegex = /https:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/(?:api-embed|embed)\/[0-9a-zA-Z_-]+(?:\?[^"'<>\\\s]*)?/gi;
+    let fMatch;
+    while ((fMatch = frameRegex.exec(cleanHtml))) {
+      const fUrl = fMatch[0].replace(/[),;]+$/, '');
+      if (!targets.some(t => t.url === fUrl)) {
+        add('frame', fUrl);
+      }
+    }
+
+    for (const url of extractHlsUrls(html)) {
+      if (!targets.some(t => t.kind === 'hls' && t.url === url)) {
+        add('hls', url);
+      }
+    }
+    return targets;
+  }
+
   function item(post) {
     const pages = images(post);
     const videos = videoTargets(post);
@@ -223,7 +327,6 @@
       pages: pages.length,
       uploaded: post.date || '',
       category,
-      mediaKind: 'article',
       ...(size.width > 0 && size.height > 0 ? { coverAspect: size.width / size.height } : {}),
       tags: terms(post, 'post_tag').map(t => text(t.name))
     };
@@ -457,88 +560,6 @@
     return post;
   }
 
-  // =========================================
-  // Cossora HLS 视频解析与混合媒体排版
-  // =========================================
-  function isCossoraPlayer(url) {
-    try {
-      const u = new URL(url, SITE.home);
-      return u.protocol === 'https:' &&
-        u.hostname === HLS_HOST &&
-        (!u.port || u.port === '443') &&
-        !u.username && !u.password &&
-        /^\/api-embed\/[0-9a-f-]+(?:\/|$)/i.test(u.pathname);
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function validCossoraHls(raw) {
-    try {
-      const u = new URL(raw);
-      return u.protocol === 'https:' &&
-        u.hostname === HLS_HOST &&
-        (!u.port || u.port === '443') &&
-        !u.username && !u.password &&
-        /^\/api-embed\/[0-9a-f-]+\/[^/]+\.m3u8$/i.test(u.pathname);
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function extractHlsUrls(html) {
-    const source = String(html || '')
-      .replace(/\\\//g, '/')
-      .replace(/&amp;/g, '&')
-      .replace(/\\u0026/gi, '&')
-      .replace(/\\u003d/gi, '=');
-
-    const regex = /https:\/\/cossora\.stream\/api-embed\/[0-9a-f-]+\/[^"'<>\\\s]*?\.m3u8(?:\?[^"'<>\\\s]*)?/gi;
-    const result = [];
-    let match;
-
-    while ((match = regex.exec(source))) {
-      const url = match[0].replace(/[),;]+$/, '');
-      if (validCossoraHls(url) && !result.includes(url)) {
-        result.push(url);
-      }
-    }
-    return result;
-  }
-
-  function videoTargets(post) {
-    const html = post.content?.rendered || '';
-    const doc = Park.html.parse(html);
-    const targets = [];
-    const seen = new Set();
-
-    function add(kind, url) {
-      if (!url) return;
-      const absUrl = new URL(url, SITE.home).href;
-      const key = kind + ':' + absUrl;
-      if (seen.has(key)) return;
-      seen.add(key);
-      targets.push({ id: 'video-' + targets.length, kind, url: absUrl });
-    }
-
-    for (const node of doc.querySelectorAll('iframe[src], video[src], video source[src], a[href]')) {
-      const tag = node.tagName.toLowerCase();
-      const raw = node.getAttribute('src') || node.getAttribute('href') || node.getAttribute('data-src') || '';
-      if (tag === 'iframe' && isCossoraPlayer(raw)) {
-        add('frame', raw);
-      } else if (validCossoraHls(raw)) {
-        add('hls', raw);
-      }
-    }
-
-    for (const url of extractHlsUrls(html)) {
-      if (!targets.some(t => t.kind === 'hls' && t.url === url)) {
-        add('hls', url);
-      }
-    }
-    return targets;
-  }
-
   async function resolveHlsTarget(source, target) {
     if (target.kind === 'hls') return [target.url];
     if (target.kind === 'frame') {
@@ -583,60 +604,14 @@
     });
   }
 
-  function mixedMediaBlocks(post) {
-    const html = post.content?.rendered || '';
-    const doc = Park.html.parse(html);
-    const blocks = [];
-    const targets = videoTargets(post);
-    let videoIndex = 0;
-    const seenImages = new Set();
-
-    for (const node of doc.querySelectorAll('img, iframe, video, a[href]')) {
-      const tag = node.tagName.toLowerCase();
-
-      if (tag === 'img') {
-        const raw = node.getAttribute('data-src') || node.getAttribute('src') || '';
-        const url = Park.html.unescape(raw).trim();
-        if (
-          imageAllowed(url) &&
-          /\.(?:jpe?g|png|webp|gif)$/i.test(new URL(url).pathname) &&
-          new URL(url).pathname.includes('/wp-content/uploads/') &&
-          !seenImages.has(url)
-        ) {
-          seenImages.add(url);
-          blocks.push({ type: 'image', url });
-        }
-      } else if (tag === 'iframe' && isCossoraPlayer(node.getAttribute('src') || '')) {
-        const target = targets[videoIndex++];
-        if (target) blocks.push({ type: 'video', id: target.id });
-      } else if (tag === 'video' || tag === 'a') {
-        const raw = node.getAttribute('src') || node.getAttribute('href') || '';
-        if (validCossoraHls(raw)) {
-          const target = targets.find(t => t.kind === 'hls' && t.url === raw);
-          if (target && !blocks.some(b => b.type === 'video' && b.id === target.id)) {
-            blocks.push({ type: 'video', id: target.id });
-          }
-        }
-      }
-    }
-
-    for (const target of targets) {
-      if (!blocks.some(b => b.type === 'video' && b.id === target.id)) {
-        blocks.push({ type: 'video', id: target.id });
-      }
-    }
-
-    if (!blocks.length) throw Park.error('NOT_FOUND', '作品没有可显示的图片或视频');
-    return blocks;
-  }
-
   Park.register({
     key: SITE.key,
     name: SITE.name,
-    version: '0.1.1',
+    version: '0.1.3',
     minAppVersion: '0.9.2',
 
-    type: 'article',
+    // 关键：必须为 'comic' 或不写(默认图集/漫画)，写 'article' 或 'gallery' 会被客户端降级成纯文章长图流！
+    type: 'comic',
     category: 'gallery',
 
     color: SITE.color,
@@ -737,6 +712,8 @@
     async detail(id) {
       const post = await getPost(this, id);
       const entry = item(post);
+      const pages = images(post);
+      const targets = videoTargets(post);
       const groups = ['category', 'post_tag']
         .map(taxonomy => ({
           namespace: taxonomy === 'category' ? 'category' : 'tag',
@@ -749,33 +726,60 @@
         }))
         .filter(g => g.tags.length);
 
+      // 构造章节/剧集：同时支持原生图集阅读下载 + 附带视频播放下载
+      const chapters = [];
+      if (pages.length) {
+        chapters.push({
+          id: 'images',
+          title: `整套写真 (${pages.length}P)`
+        });
+      }
+      targets.forEach((v, idx) => {
+        chapters.push({
+          id: v.id,
+          title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频 (点击播放/下载)',
+          mediaKind: 'video'
+        });
+      });
+
       return {
         ...entry,
-        mediaKind: 'article',
         url: hostAllowed(post.link) ? post.link : SITE.home,
         authors: [],
         description: text(post.excerpt && post.excerpt.rendered),
         tags: groups,
-        blocks: mixedMediaBlocks(post)
+        ...(chapters.length > 1 ? { chapters } : {}),
+        previews: pages.map((p, index) => ({
+          index,
+          url: p.url,
+          ...(p.width ? { width: p.width } : {}),
+          ...(p.height ? { height: p.height } : {})
+        }))
       };
     },
 
-    async chapter(id) {
+    async chapter(id, chapterId) {
+      const post = await getPost(this, id);
+      if (chapterId && String(chapterId).startsWith('video-')) {
+        return { pages: [] };
+      }
       return {
-        pages: images(await getPost(this, id))
+        pages: images(post)
       };
     },
 
     async videos(id, videoId) {
       const post = await getPost(this, id);
-      return await getHlsSources(this, post, String(videoId));
+      return await getHlsSources(this, post, String(videoId || 'video-0'));
     },
 
-    async webVideo(id, videoId = '_') {
+    async webVideo(id, videoId = 'video-0') {
       const post = await getPost(this, id);
+      const targets = videoTargets(post);
+      const target = targets.find(v => v.id === videoId) || targets[0];
       return {
-        url: hostAllowed(post.link) ? post.link : SITE.home,
-        navigationDomains: [SITE.domain],
+        url: target ? target.url : (hostAllowed(post.link) ? post.link : SITE.home),
+        navigationDomains: [SITE.domain, HLS_HOST],
         frameDomains: [HLS_HOST]
       };
     }

@@ -6,7 +6,7 @@
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.1',
+  version: '0.1.2',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
@@ -215,28 +215,32 @@ Park.register({
    * 若正文图是 …-1.jpg …-10.jpg 这种连续序号，且标题有总张数，
    * 则直接展开 1..N，避免逐页抓取且不会混入推荐图。
    */
-  _expandSequential(sampleUrls, totalPhotos) {
+    _expandSequential(sampleUrls, totalPhotos) {
     if (!sampleUrls.length || totalPhotos < 2) return null;
 
     // 找带 -数字.ext 的样本
     let base = null;
     let ext = 'jpg';
     let maxSeen = 0;
+    let padLen = 0;
+
     for (const u of sampleUrls) {
       const m = u.match(/^(https:\/\/imgx\d*\.pixibb\.com\/.+)-(\d+)\.(jpe?g|png|webp)$/i);
       if (!m) continue;
       base = m[1];
-      maxSeen = Math.max(maxSeen, Number(m[2]));
+      const numStr = m[2];
+      maxSeen = Math.max(maxSeen, Number(numStr));
+      if (numStr.length > 1 && numStr.startsWith('0')) {
+        padLen = Math.max(padLen, numStr.length);
+      }
       ext = m[3];
     }
-    if (!base) return null;
-
-    // 样本应覆盖靠前序号，避免误判
-    if (maxSeen < 1) return null;
+    if (!base || maxSeen < 1) return null;
 
     const out = [];
     for (let i = 1; i <= totalPhotos; i++) {
-      out.push(`${base}-${i}.${ext}`);
+      const seq = padLen > 0 ? String(i).padStart(padLen, '0') : String(i);
+      out.push(`${base}-${seq}.${ext}`);
     }
     return out;
   },

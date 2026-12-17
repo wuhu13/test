@@ -26,7 +26,6 @@
   };
   const HLS_HOST = 'cossora.stream';
   const PAGE_SIZE = 20;
-  const MEDIA_UA = 'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
   const EXCLUDES = { categories: SITE.excludeCategories, tags: SITE.excludeTags };
   const cache = new Map();
   const popularCache = new Map();
@@ -113,11 +112,7 @@
   }
 
   // =========================================
-  // Cossora 视频【v0.6.1】
-  // 修复：
-  //  - 修复 mediaHeaders(). 'User-Agent' 语法错误
-  //  - 无 token 的 m3u8 一律拒绝，不返回给播放器
-  //  - 拿不到带 token HLS -> 立刻 WEB_FALLBACK -> 声明式 webVideo
+  // v0.7.0：放弃静态 HLS，专注 WebView 回退
   // =========================================
   function normalizeEscapes(raw) {
     return String(raw || '')
@@ -130,206 +125,26 @@
       .replace(/\\u0026/gi, '&')
       .replace(/\\u003d/gi, '=')
       .replace(/\\u002f/gi, '/')
-      .replace(/\\u002e/gi, '.')
-      .replace(/%2f/gi, '/')
-      .replace(/%3a/gi, ':')
-      .replace(/%3f/gi, '?')
-      .replace(/%3d/gi, '=')
-      .replace(/%26/gi, '&')
-      .replace(/%2e/gi, '.');
-  }
-  function hasTokenParam(raw) {
-    try {
-      const u = new URL(raw, SITE.home);
-      return !!(u.searchParams.get('token') || '').trim();
-    } catch (_) { return false; }
-  }
-  function validCossoraHls(raw) {
-    try {
-      const u = new URL(raw, SITE.home);
-      return u.protocol === 'https:' &&
-        (u.hostname === HLS_HOST || u.hostname.endsWith('.' + HLS_HOST)) &&
-        (!u.port || u.port === '443') &&
-        !u.username && !u.password &&
-        /\.m3u8$/i.test(u.pathname);
-    } catch (_) { return false; }
+      .replace(/\\u002e/gi, '.');
   }
   function extractUuid(raw) {
     if (!raw) return null;
     const m = String(raw).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
     return m ? m[0].toLowerCase() : null;
   }
-  function extractJwts(raw) {
-    const s = normalizeEscapes(raw);
-    const out = [];
-    const re = /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;
-    let m;
-    while ((m = re.exec(s))) {
-      if (!out.includes(m[0])) out.push(m[0]);
-    }
-    const tre = /["']?token["']?\s*[:=]\s*["']([A-Za-z0-9._-]{16,})["']/gi;
-    while ((m = tre.exec(s))) {
-      if (!out.includes(m[1])) out.push(m[1]);
-    }
-    return out;
-  }
-  function decodeJwtVideoId(jwt) {
-    try {
-      const parts = String(jwt).split('.');
-      if (parts.length < 2) return null;
-      let b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-      while (b64.length % 4) b64 += '=';
-      let json;
-      if (typeof atob === 'function') json = atob(b64);
-      else if (typeof Buffer !== 'undefined') json = Buffer.from(b64, 'base64').toString('utf8');
-      else return null;
-      const payload = JSON.parse(json);
-      return payload && (payload.videoId || payload.video_id || payload.id) || null;
-    } catch (_) { return null; }
-  }
   function embedFromCossoraUrl(raw) {
     try {
       const u = new URL(raw, SITE.home);
       if (u.hostname !== HLS_HOST && !u.hostname.endsWith('.' + HLS_HOST)) return null;
       const m = u.pathname.match(/\/(?:api-embed|embed|v|video|player)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
-      if (m && m[1]) return `https://${HLS_HOST}/api-embed/${m[1]}/`;
+      if (m && m[1]) return `https://${HLS_HOST}/embed/${m[1]}`;
     } catch (_) {}
     return null;
-  }
-  function isChallengeResponse(status, body) {
-    if (status === 403 || status === 429 || status === 503) return true;
-    const s = String(body || '').slice(0, 4000);
-    return /Just a moment|cf-chl|challenge-platform|Attention Required|Cloudflare/i.test(s);
-  }
-  async function httpGetSafe(source, url, headers) {
-    let current = url;
-    for (let i = 0; i < 3; i++) {
-      let res;
-      try {
-        res = await source.http.get(current, { headers: { ...(headers || {}) } });
-      } catch (_) {
-        return { ok: false, status: 0, url: current, text: '', challenge: false };
-      }
-      const status = Number(res && res.status) || 0;
-      const respHeaders = (res && res.headers) || {};
-      const finalUrl = (res && (res.url || res.finalUrl)) || current;
-      let body = '';
-      try {
-        if (res && typeof res.text === 'function') body = await res.text();
-        else if (res && typeof res.body === 'string') body = res.body;
-      } catch (_) {}
-      if (status >= 300 && status < 400) {
-        const locPair = Object.entries(respHeaders).find(([k]) => k.toLowerCase() === 'location');
-        const loc = locPair && locPair[1];
-        if (loc) {
-          try {
-            current = new URL(String(loc), current).href;
-            continue;
-          } catch (_) {}
-        }
-      }
-      const challenge = isChallengeResponse(status, body);
-      return {
-        ok: status >= 200 && status < 300 && !challenge,
-        status,
-        url: finalUrl || current,
-        text: String(body || ''),
-        challenge
-      };
-    }
-    return { ok: false, status: 0, url: current, text: '', challenge: false };
-  }
-  function extractHlsUrls(html, baseUrl = SITE.home, requireToken = true) {
-    const source = normalizeEscapes(html);
-    const results = [];
-    const seen = new Set();
-    function push(raw) {
-      if (!raw) return;
-      try {
-        const resolved = new URL(raw, baseUrl).href;
-        if (!validCossoraHls(resolved)) return;
-        if (requireToken && !hasTokenParam(resolved)) return;
-        if (!seen.has(resolved)) {
-          seen.add(resolved);
-          results.push(resolved);
-        }
-      } catch (_) {}
-    }
-    const absRegex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/[^"'<>\\\s)]*?\.m3u8(?:\?[^"'<>\\\s)]*)?/gi;
-    let m;
-    while ((m = absRegex.exec(source))) {
-      push(m[0].replace(/^http:/i, 'https:').replace(/[),;'"]+$/, ''));
-    }
-    const protRelRegex = /["'=]\s*(\/\/[a-z0-9.-]*cossora\.stream\/[^\s"'<>)]*?\.m3u8(?:\?[^\s"'<>)]*)?)/gi;
-    while ((m = protRelRegex.exec(source))) {
-      push('https:' + m[1].replace(/[),;'"]+$/, ''));
-    }
-    const relRegex = /["'=(:,\s]\s*((?:\/[^\s"'<>)]*?|[a-z0-9_][^\s"'<>)]*?)\.m3u8(?:\?[^\s"'<>)]*)?)/gi;
-    while ((m = relRegex.exec(source))) {
-      const raw = m[1].replace(/[),;'"]+$/, '');
-      if (!/^https?:/i.test(raw)) push(raw);
-    }
-    return results;
-  }
-  function extractCossoraEmbeds(html, baseUrl = SITE.home) {
-    const source = normalizeEscapes(html);
-    const embeds = [];
-    const seen = new Set();
-    function push(rawUrl) {
-      if (!rawUrl) return;
-      try {
-        let u;
-        if (/^\/(?:api-embed|embed|v|video|player)\//i.test(rawUrl)) {
-          u = new URL(rawUrl, `https://${HLS_HOST}`);
-        } else if (/^[a-zA-Z0-9_-]+\.m3u8/i.test(rawUrl)) {
-          return;
-        } else {
-          u = new URL(rawUrl, baseUrl);
-        }
-        if (u.protocol !== 'https:' && u.protocol !== 'http:') return;
-        u.protocol = 'https:';
-        if (u.hostname !== HLS_HOST && !u.hostname.endsWith('.' + HLS_HOST)) return;
-        if (/\.m3u8$/i.test(u.pathname)) return;
-        const clean = u.href.replace(/\/+$/, '') + '/';
-        if (!seen.has(clean)) { seen.add(clean); embeds.push(clean); }
-      } catch (_) {}
-    }
-    const doc = Park.html.parse(source);
-    for (const iframe of doc.querySelectorAll('iframe')) {
-      push(
-        iframe.getAttribute('src') ||
-        iframe.getAttribute('data-src') ||
-        iframe.getAttribute('data-lazy-src') ||
-        iframe.getAttribute('data-litespeed-src')
-      );
-    }
-    for (const video of doc.querySelectorAll('video, source')) {
-      push(video.getAttribute('src') || video.getAttribute('data-src'));
-    }
-    const urlRegex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/(?:api-embed|embed|v|video|player)\/[0-9a-zA-Z_-]+(?:\/[^"'<>\\\s)]*)?/gi;
-    let m;
-    while ((m = urlRegex.exec(source))) {
-      const raw = m[0].replace(/[),;'"]+$/, '');
-      if (!/\.m3u8(?:\?|$)/i.test(raw)) push(raw);
-    }
-    const relRegex = /["'=(:,\s]\s*(\/(?:api-embed|embed|v|video|player)\/[0-9a-zA-Z_-]+(?:\/[^"'<>\\\s)]*)?)/gi;
-    while ((m = relRegex.exec(source))) {
-      const raw = m[1].replace(/[),;'"]+$/, '');
-      if (!/\.m3u8(?:\?|$)/i.test(raw)) push(raw);
-    }
-    if (!embeds.length && /cossora|api-embed|player|video/i.test(source)) {
-      const uuidRegex = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-      let uMatch;
-      while ((uMatch = uuidRegex.exec(source))) {
-        if (uMatch[0].length === 36) push(`https://${HLS_HOST}/api-embed/${uMatch[0]}/`);
-      }
-    }
-    return embeds;
   }
   function hasVideoHint(blob) {
     return /cossora\.stream|api-embed|\.m3u8|<iframe|<video|\[video|video-player|player-embed/i.test(String(blob || ''));
   }
-  function extractTargetsFromBlob(blob, baseUrl = SITE.home, fallbackUrl = SITE.home) {
+  function extractVideoTargets(blob, baseUrl = SITE.home, fallbackUrl = SITE.home) {
     const targets = [];
     const seen = new Set();
     function add(kind, url, embedUrl) {
@@ -339,11 +154,33 @@
       seen.add(key);
       targets.push({ id: 'video-' + targets.length, kind, url, ...(embedUrl ? { embedUrl } : {}) });
     }
-    for (const hls of extractHlsUrls(blob, baseUrl, true)) {
-      add('hls', hls, embedFromCossoraUrl(hls));
+    // 只提取 cossora embed 页面，不再提取裸 m3u8
+    const doc = Park.html.parse(normalizeEscapes(blob));
+    for (const iframe of doc.querySelectorAll('iframe')) {
+      const src = iframe.getAttribute('src') ||
+        iframe.getAttribute('data-src') ||
+        iframe.getAttribute('data-lazy-src') ||
+        iframe.getAttribute('data-litespeed-src') || '';
+      if (!src || !/cossora\.stream/i.test(src)) continue;
+      const embed = embedFromCossoraUrl(src);
+      if (embed) add('frame', embed, embed);
     }
-    for (const emb of extractCossoraEmbeds(blob, baseUrl)) {
-      add('frame', emb, emb);
+    // 从文本中抓 cossora embed URL
+    const embRegex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/(?:api-embed|embed|v|video|player)\/[0-9a-zA-Z_-]+/gi;
+    let m;
+    while ((m = embRegex.exec(blob))) {
+      const embed = embedFromCossoraUrl(m[0]);
+      if (embed) add('frame', embed, embed);
+    }
+    // UUID 兜底（只生成 embed 页，不生成 m3u8）
+    if (!targets.length && /cossora|api-embed|player|video/i.test(blob)) {
+      const uuidRegex = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+      let uMatch;
+      while ((uMatch = uuidRegex.exec(blob))) {
+        if (uMatch[0].length === 36) {
+          add('frame', `https://${HLS_HOST}/embed/${uMatch[0]}`, `https://${HLS_HOST}/embed/${uMatch[0]}`);
+        }
+      }
     }
     if (!targets.length && hasVideoHint(blob)) {
       add('web', fallbackUrl, fallbackUrl);
@@ -358,7 +195,7 @@
       post.meta ? JSON.stringify(post.meta) : '',
       post.acf ? JSON.stringify(post.acf) : ''
     ].join('\n');
-    return extractTargetsFromBlob(blob, baseUrl, baseUrl);
+    return extractVideoTargets(blob, baseUrl, baseUrl);
   }
   async function resolvePostVideos(source, post) {
     const postId = String(post.id);
@@ -367,9 +204,10 @@
     let targets = videoTargets(post);
     const postUrl = hostAllowed(post.link) ? post.link : (SITE.home + '/?p=' + postId);
     try {
-      const res = await httpGetSafe(source, postUrl, { Referer: SITE.home + '/' });
-      if (res.ok && res.text) {
-        const pageTargets = extractTargetsFromBlob(res.text, res.url || postUrl, postUrl);
+      const res = await source.http.get(postUrl, { headers: { Referer: SITE.home + '/' } });
+      if (res.ok) {
+        const body = await res.text();
+        const pageTargets = extractVideoTargets(body, postUrl, postUrl);
         const merged = [];
         const seen = new Set();
         for (const t of [...targets, ...pageTargets]) {
@@ -378,8 +216,6 @@
         }
         merged.forEach((t, i) => { t.id = 'video-' + i; });
         targets = merged;
-      } else if (!targets.length && res.text && hasVideoHint(res.text)) {
-        targets = [{ id: 'video-0', kind: 'web', url: postUrl, embedUrl: postUrl }];
       }
     } catch (_) {}
     videoCache.delete(postId);
@@ -529,188 +365,6 @@
     remember(post);
     return post;
   }
-  function extractRelativeM3u8s(m3u8Text, baseUrl) {
-    const results = [];
-    const lines = String(m3u8Text || '').split(/\r?\n/);
-    let baseToken = '';
-    try {
-      const bu = new URL(baseUrl);
-      baseToken = bu.searchParams.get('token') || '';
-    } catch (_) {}
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith('#')) continue;
-      if (/\.m3u8(?:\?|$)/i.test(line)) {
-        try {
-          let resolved = new URL(line, baseUrl);
-          if (baseToken && !resolved.searchParams.get('token')) {
-            resolved.searchParams.set('token', baseToken);
-          }
-          const href = resolved.href;
-          if (validCossoraHls(href) && hasTokenParam(href) && !results.includes(href)) {
-            results.push(href);
-          }
-        } catch (_) {}
-      }
-    }
-    return results;
-  }
-  function mediaHeaders(referer) {
-    return {
-      Referer: referer || ('https://' + HLS_HOST + '/'),
-      Origin: 'https://' + HLS_HOST,
-      'User-Agent': MEDIA_UA
-    };
-  }
-  async function probeM3u8(source, url, referer) {
-    if (!validCossoraHls(url)) return null;
-    if (!hasTokenParam(url)) return null;
-    const res = await httpGetSafe(source, url, mediaHeaders(referer));
-    if (!res.ok) return null;
-    const finalUrl = validCossoraHls(res.url) && hasTokenParam(res.url)
-      ? res.url
-      : (validCossoraHls(url) && hasTokenParam(url) ? url : null);
-    if (!finalUrl) return null;
-    const body = res.text || '';
-    if (!/#EXTM3U/i.test(body)) return null;
-    return { url: finalUrl, text: body };
-  }
-  async function expandMasterIfNeeded(source, urls, referer) {
-    const expanded = [];
-    const seen = new Set();
-    function addValid(u) {
-      if (!u || seen.has(u)) return;
-      if (!validCossoraHls(u) || !hasTokenParam(u)) return;
-      seen.add(u);
-      expanded.push(u);
-    }
-    for (const rawUrl of urls) {
-      if (!validCossoraHls(rawUrl) || !hasTokenParam(rawUrl)) continue;
-      const probe = await probeM3u8(source, rawUrl, referer);
-      if (!probe) continue;
-      addValid(probe.url);
-      if (/#EXT-X-STREAM-INF/i.test(probe.text)) {
-        for (const sub of extractRelativeM3u8s(probe.text, probe.url)) {
-          addValid(sub);
-        }
-      }
-    }
-    return expanded;
-  }
-  async function fetchFreshHlsFromEmbed(source, embedUrl, postUrl) {
-    let base = String(embedUrl || '').replace(/\/+$/, '');
-    if (!base) return [];
-    const embedFinal = base + '/';
-    const res = await httpGetSafe(source, embedFinal, {
-      Referer: postUrl || (SITE.home + '/'),
-      Origin: 'https://' + HLS_HOST,
-      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'User-Agent': MEDIA_UA
-    });
-    if (res.challenge) return [];
-    if (!res.ok || !res.text) return [];
-    const htmlBody = res.text;
-    const finalEmbedUrl = res.url || embedFinal;
-
-    if (/^#EXTM3U/m.test(htmlBody)) {
-      return await expandMasterIfNeeded(source, [finalEmbedUrl], finalEmbedUrl);
-    }
-
-    const candidates = [];
-    const seen = new Set();
-    function addCand(u) {
-      if (!u || seen.has(u)) return;
-      if (!validCossoraHls(u) || !hasTokenParam(u)) return;
-      seen.add(u);
-      candidates.push(u);
-    }
-    for (const u of extractHlsUrls(htmlBody, finalEmbedUrl, true)) addCand(u);
-
-    const uuid = extractUuid(finalEmbedUrl) || extractUuid(htmlBody);
-    if (uuid) {
-      const tokens = extractJwts(htmlBody);
-      const qualities = new Set();
-      const qre = /master_(\d+)p\.m3u8/gi;
-      let qm;
-      while ((qm = qre.exec(htmlBody))) qualities.add(qm[1]);
-      for (const t of tokens) {
-        const tokenUuid = decodeJwtVideoId(t) || uuid;
-        addCand(`https://${HLS_HOST}/api-embed/${tokenUuid}/index.m3u8?token=${encodeURIComponent(t)}`);
-        for (const q of qualities) {
-          addCand(`https://${HLS_HOST}/api-embed/${tokenUuid}/master_${q}p.m3u8?token=${encodeURIComponent(t)}`);
-        }
-      }
-    }
-    const expanded = [];
-    for (const cand of candidates.slice(0, 6)) {
-      const sub = await expandMasterIfNeeded(source, [cand], finalEmbedUrl);
-      for (const u of sub) {
-        if (!expanded.includes(u)) expanded.push(u);
-      }
-      if (expanded.length) break;
-    }
-    return expanded;
-  }
-  async function resolveHlsTarget(source, target, post) {
-    const postUrl = post && post.link && hostAllowed(post.link) ? post.link : (SITE.home + '/');
-    const candidates = [];
-    const seen = new Set();
-    function add(u) {
-      if (!u || seen.has(u)) return;
-      seen.add(u);
-      candidates.push(u);
-    }
-    if (target.embedUrl && !/\.m3u8$/i.test(target.embedUrl)) add(target.embedUrl);
-    if (target.kind === 'frame' && target.url && !/\.m3u8$/i.test(target.url)) add(target.url);
-    const uuid = extractUuid(target.url) || extractUuid(target.embedUrl);
-    if (uuid) add(`https://${HLS_HOST}/api-embed/${uuid}/`);
-
-    for (const url of candidates) {
-      try {
-        const res = await fetchFreshHlsFromEmbed(source, url, postUrl);
-        if (res.length) return res;
-      } catch (_) {}
-    }
-    if (target.kind === 'hls' && target.url && validCossoraHls(target.url) && hasTokenParam(target.url)) {
-      const res = await expandMasterIfNeeded(source, [target.url], postUrl);
-      if (res.length) return res;
-    }
-    return [];
-  }
-  function buildHlsStreamList(urls) {
-    const valid = urls.filter(u => validCossoraHls(u) && hasTokenParam(u));
-    const sorted = [...valid].sort((a, b) => {
-      const aIndex = /\/index\.m3u8/i.test(a), bIndex = /\/index\.m3u8/i.test(b);
-      if (aIndex && !bIndex) return 1;
-      if (!aIndex && bIndex) return -1;
-      const aMaster = /master(?:_\d+p)?\.m3u8/i.test(a), bMaster = /master(?:_\d+p)?\.m3u8/i.test(b);
-      if (aMaster && !bMaster) return -1;
-      if (!aMaster && bMaster) return 1;
-      const qa = Number((a.match(/(\d+)p\.m3u8/i) || [])[1] || 0);
-      const qb = Number((b.match(/(\d+)p\.m3u8/i) || [])[1] || 0);
-      return qb - qa;
-    });
-    return sorted.map((url, index) => {
-      const isIndex = /\/index\.m3u8/i.test(url);
-      const match = url.match(/(\d+)p\.m3u8/i);
-      const quality = match ? Number(match[1]) : 0;
-      const label = quality ? quality + 'P' : (isIndex ? '备用线路 (index)' : '主线路');
-      const embedRef = embedFromCossoraUrl(url) || ('https://' + HLS_HOST + '/');
-      return {
-        quality, label, url, format: 'hls', preferred: index === 0,
-        headers: mediaHeaders(embedRef)
-      };
-    });
-  }
-  async function getHlsSources(source, post, videoId) {
-    const targets = await resolvePostVideos(source, post);
-    const target = targets.find(v => v.id === videoId) || targets[0];
-    if (!target) throw Park.error('NOT_FOUND', '视频编号不存在');
-    const urls = await resolveHlsTarget(source, target, post);
-    const streams = buildHlsStreamList(urls);
-    if (!streams.length) throw Park.error('UNSUPPORTED', '没有找到带有效 token 的 HLS 视频清单');
-    return streams;
-  }
 
   Park.register({
     i18n: {
@@ -725,7 +379,7 @@
     },
     key: SITE.key,
     name: SITE.name,
-    version: '0.3.0',
+    version: '0.7.0',
     minAppVersion: '0.9.2',
     type: 'comic',
     category: 'gallery',
@@ -842,24 +496,29 @@
       return { pages: images(post) };
     },
     async videos(id, videoId) {
-      const post = await getPost(this, id);
-      try {
-        return await getHlsSources(this, post, String(videoId || 'video-0'));
-      } catch (err) {
-        throw Park.error('WEB_FALLBACK', '直接使用网页内嵌播放器');
-      }
+      // v0.7.0：不再尝试静态返回 HLS，直接让位给 WebView
+      throw Park.error('WEB_FALLBACK', '直接使用网页内嵌播放器');
     },
     async webVideo(id, videoId = 'video-0') {
       const post = await getPost(this, id);
       const targets = await resolvePostVideos(this, post);
       const target = targets.find(v => v.id === videoId) || targets[0];
-      let url = hostAllowed(post.link) ? post.link : SITE.home;
+
+      let url = null;
       if (target) {
+        // 优先打开 cossora embed 播放器页，而不是帖子页
         const cand = target.embedUrl || target.url || '';
-        if (/cossora\.stream/i.test(cand) && !/\.m3u8/i.test(cand)) {
-          url = cand.replace(/\/+$/, '') + '/';
+        if (/cossora\.stream/i.test(cand)) {
+          url = cand.replace(/\/+$/, '');
         }
       }
+      // 兜底：从帖子 link 或 UUID 构造 embed 页
+      if (!url) {
+        const uuid = extractUuid(post.link) || extractUuid(post.content?.rendered);
+        if (uuid) url = `https://${HLS_HOST}/embed/${uuid}`;
+      }
+      if (!url) url = hostAllowed(post.link) ? post.link : SITE.home;
+
       return {
         url,
         navigationDomains: [SITE.domain, HLS_HOST],

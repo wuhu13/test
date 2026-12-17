@@ -26,6 +26,7 @@
   };
   const HLS_HOST = 'cossora.stream';
   const PAGE_SIZE = 20;
+  const MEDIA_UA = 'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
   const EXCLUDES = { categories: SITE.excludeCategories, tags: SITE.excludeTags };
   const cache = new Map();
   const popularCache = new Map();
@@ -112,10 +113,11 @@
   }
 
   // =========================================
-  // Cossora 视频【v0.6.0】
-  // 规则：无 token 的 m3u8 一定无效，绝不返回给播放器。
-  // 原生播放只接受带 ?token= 的有效 HLS。
-  // 拿不到 token -> 立刻 WEB_FALLBACK -> webVideo 声明式 WebView。
+  // Cossora 视频【v0.6.1】
+  // 修复：
+  //  - 修复 mediaHeaders(). 'User-Agent' 语法错误
+  //  - 无 token 的 m3u8 一律拒绝，不返回给播放器
+  //  - 拿不到带 token HLS -> 立刻 WEB_FALLBACK -> 声明式 webVideo
   // =========================================
   function normalizeEscapes(raw) {
     return String(raw || '')
@@ -337,14 +339,12 @@
       seen.add(key);
       targets.push({ id: 'video-' + targets.length, kind, url, ...(embedUrl ? { embedUrl } : {}) });
     }
-    // 只提取带 token 的 m3u8
     for (const hls of extractHlsUrls(blob, baseUrl, true)) {
       add('hls', hls, embedFromCossoraUrl(hls));
     }
     for (const emb of extractCossoraEmbeds(blob, baseUrl)) {
       add('frame', emb, emb);
     }
-    // 没有任何 UUID/m3u8，但内容里出现视频特征，也保留 WebView 入口
     if (!targets.length && hasVideoHint(blob)) {
       add('web', fallbackUrl, fallbackUrl);
     }
@@ -559,12 +559,11 @@
     return {
       Referer: referer || ('https://' + HLS_HOST + '/'),
       Origin: 'https://' + HLS_HOST,
-      'User-Agent': 'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'
+      'User-Agent': MEDIA_UA
     };
   }
   async function probeM3u8(source, url, referer) {
     if (!validCossoraHls(url)) return null;
-    // 无 token 不探测，实验已确认无效
     if (!hasTokenParam(url)) return null;
     const res = await httpGetSafe(source, url, mediaHeaders(referer));
     if (!res.ok) return null;
@@ -576,7 +575,6 @@
     if (!/#EXTM3U/i.test(body)) return null;
     return { url: finalUrl, text: body };
   }
-  // ★ 核心修复：只接受带 token 的 URL，绝不把无 token URL 加进结果
   async function expandMasterIfNeeded(source, urls, referer) {
     const expanded = [];
     const seen = new Set();
@@ -607,7 +605,7 @@
       Referer: postUrl || (SITE.home + '/'),
       Origin: 'https://' + HLS_HOST,
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'User-Agent': mediaHeaders(). 'User-Agent'
+      'User-Agent': MEDIA_UA
     });
     if (res.challenge) return [];
     if (!res.ok || !res.text) return [];
@@ -622,14 +620,12 @@
     const seen = new Set();
     function addCand(u) {
       if (!u || seen.has(u)) return;
-      if (!validCossoraHls(u) || !hasTokenParam(u)) return; // 只允许带 token
+      if (!validCossoraHls(u) || !hasTokenParam(u)) return;
       seen.add(u);
       candidates.push(u);
     }
-    // 1. HTML 中现成的带 token m3u8
     for (const u of extractHlsUrls(htmlBody, finalEmbedUrl, true)) addCand(u);
 
-    // 2. 从 HTML 里的 JWT 拼带 token URL
     const uuid = extractUuid(finalEmbedUrl) || extractUuid(htmlBody);
     if (uuid) {
       const tokens = extractJwts(htmlBody);
@@ -645,7 +641,6 @@
         }
       }
     }
-    // 逐个探测，只接受真正能返回 #EXTM3U 的带 token URL
     const expanded = [];
     for (const cand of candidates.slice(0, 6)) {
       const sub = await expandMasterIfNeeded(source, [cand], finalEmbedUrl);
@@ -665,7 +660,6 @@
       seen.add(u);
       candidates.push(u);
     }
-    // 只把 embed/frame 页面作为拿 token 的入口
     if (target.embedUrl && !/\.m3u8$/i.test(target.embedUrl)) add(target.embedUrl);
     if (target.kind === 'frame' && target.url && !/\.m3u8$/i.test(target.url)) add(target.url);
     const uuid = extractUuid(target.url) || extractUuid(target.embedUrl);
@@ -677,7 +671,6 @@
         if (res.length) return res;
       } catch (_) {}
     }
-    // 如果 target 本身已经是带 token m3u8，验证后展开
     if (target.kind === 'hls' && target.url && validCossoraHls(target.url) && hasTokenParam(target.url)) {
       const res = await expandMasterIfNeeded(source, [target.url], postUrl);
       if (res.length) return res;
@@ -853,7 +846,6 @@
       try {
         return await getHlsSources(this, post, String(videoId || 'video-0'));
       } catch (err) {
-        // 拿不到带 token 的有效 HLS，立即走声明式 WebView
         throw Park.error('WEB_FALLBACK', '直接使用网页内嵌播放器');
       }
     },
@@ -862,7 +854,6 @@
       const targets = await resolvePostVideos(this, post);
       const target = targets.find(v => v.id === videoId) || targets[0];
       let url = hostAllowed(post.link) ? post.link : SITE.home;
-      // 若有明确 cossora embed 页，直接打开播放器页更干净
       if (target) {
         const cand = target.embedUrl || target.url || '';
         if (/cossora\.stream/i.test(cand) && !/\.m3u8/i.test(cand)) {

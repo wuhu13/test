@@ -2,8 +2,8 @@
 (function () {
   'use strict';
   const SITE = {
-    "key": "cosplaytele",
-    "name": "CosplayTele",
+    "key": "cosplaytele_enhanced",
+    "name": "CosplayTele 增强版",
     "domain": "cosplaytele.com",
     "home": "https://cosplaytele.com",
     "api": "https://cosplaytele.com/wp-json/wp/v2",
@@ -882,7 +882,7 @@
     
     key: SITE.key,
     name: SITE.name,
-    version: '0.0.8',
+    version: '0.1.0',
     minAppVersion: '0.9.2',
 
     type: 'article',
@@ -890,7 +890,7 @@
 
     color: SITE.color,
     description: SITE.description,
-    homepage: SITE.home,
+    homepage: 'https://cosplaytele.com/',
 
     domains: [
       'cosplaytele.com',

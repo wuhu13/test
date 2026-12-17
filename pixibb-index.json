@@ -1,0 +1,18 @@
+{
+  "name": "pixibb-source",
+  "apiVersion": 2,
+  "sources": [
+    {
+      "key": "pixibb-cosplay",
+      "name": "PixiBB Cosplay",
+      "version": "0.1.0",
+      "minAppVersion": "0.15.0",
+      "type": "comic",
+      "category": "gallery",
+      "description": "PixiBB Cosplay 完整翻页取图（修复官方仅约 10 张）",
+      "file": "pixibb-cosplay.js",
+      "apiVersion": 2,
+      "sha256": "7be697aa665e23089603404cee2ee637e46a16b8614ad7666f3e5389170ca695"
+    }
+  ]
+}

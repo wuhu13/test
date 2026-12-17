@@ -1,7 +1,7 @@
 Park.register({
   key: 'danryoku',
   name: 'Danryoku',
-  version: '0.1.1',
+  version: '0.1.2',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
@@ -58,7 +58,6 @@ Park.register({
       const u = new URL(href, 'https://danryoku.com');
       const parts = u.pathname.split('/').filter(Boolean);
       if (!parts.length) return null;
-      // 排除分类、分页等
       if (['category', 'tag', 'page', 'author', 'video', 'article', 'country', 'ai'].includes(parts[0])) {
         return null;
       }
@@ -95,18 +94,17 @@ Park.register({
     return !!(
       doc.querySelector('a.next.page-numbers') ||
       doc.querySelector('a.next') ||
-      doc.querySelector('.nav-links a.next') ||
-      [...doc.querySelectorAll('a[href*="/page/"]')].some(a => /page\/\d+/.test(a.getAttribute('href') || ''))
+      doc.querySelector('.nav-links a.next')
     );
   },
 
+  /** 收集图集全部图片地址（去重、过滤占位图） */
   _collectImages(doc) {
     const urls = [];
     const seen = new Set();
 
-    // 优先正文里的图
     const nodes = doc.querySelectorAll(
-      '.entry-content img, .post-content img, article img.aligncenter, article img.wp-image, article img.size-full, img.wp-post-image'
+      '.entry-content img, .post-content img, article img.aligncenter, article img.wp-image, article img.size-full, img.wp-post-image, img[data-lazy-src*="danryoku"], img[data-src*="danryoku"]'
     );
 
     for (const img of nodes) {
@@ -116,18 +114,6 @@ Park.register({
         urls.push(u);
       }
     }
-
-    // 兜底：所有带 data-lazy-src 且属于本站的图
-    if (urls.length < 2) {
-      for (const img of doc.querySelectorAll('img[data-lazy-src*="danryoku"], img[data-src*="danryoku"]')) {
-        const u = this._imgUrl(img);
-        if (u && !seen.has(u)) {
-          seen.add(u);
-          urls.push(u);
-        }
-      }
-    }
-
     return urls;
   },
 
@@ -177,7 +163,7 @@ Park.register({
     };
   },
 
-  // ---------- 详情（关键修复） ----------
+  // ---------- 详情（关键：增加 thumbnails 预览） ----------
   async detail(id) {
     id = String(id || '').replace(/^\/+|\/+$/g, '');
     if (!id) throw Park.error('NOT_FOUND', '无效 ID');
@@ -188,8 +174,7 @@ Park.register({
     const titleEl = doc.querySelector('h1.entry-title, h1, .entry-title, .gb-headline');
     const title = Park.html.text(titleEl) || id;
 
-    // 检查是否真的是作品页
-    if (!title || title.includes('404') || title.toLowerCase().includes('not found')) {
+    if (!title || /404|not found/i.test(title)) {
       throw Park.error('NOT_FOUND', '内容不存在');
     }
 
@@ -203,13 +188,18 @@ Park.register({
       url,
       mediaKind: 'comic',
       pages: images.length || undefined,
-      // 单章图集：不要写 chapters 数组
+
+      // ★ 预览网格用：和 PixiBB 一样显示「预览」缩略图
+      // 直接把图集图片列表放进来即可
+      thumbnails: images,
+
+      // 单章图集
       chapters: null,
       singleChapterId: '_',
     };
   },
 
-  // ---------- 章节（关键修复） ----------
+  // ---------- 章节（阅读用） ----------
   async chapter(id, chapterId) {
     id = String(id || '').replace(/^\/+|\/+$/g, '');
     if (!id) throw Park.error('NOT_FOUND', '无效 ID');
@@ -222,9 +212,25 @@ Park.register({
       throw Park.error('PARSE', '图集图片为空或解析失败');
     }
 
-    // 官方正确格式：pages 数组
     return {
       pages: images.map((u) => ({ url: u })),
+    };
+  },
+
+  // ---------- 可选：分页加载预览（图很多时应用会调用） ----------
+  async thumbnails(id, page = 1) {
+    id = String(id || '').replace(/^\/+|\/+$/g, '');
+    if (!id) return { thumbnails: [], hasNext: false };
+
+    const url = `https://danryoku.com/${encodeURI(id)}/`;
+    const doc = await this._doc(url);
+    const images = this._collectImages(doc);
+
+    // 简单一次性返回全部（本站图集一般一次加载完）
+    // 如果以后要分页，可在这里按 page 切片
+    return {
+      thumbnails: images,
+      hasNext: false,
     };
   },
 });

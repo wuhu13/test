@@ -230,7 +230,7 @@
   }
 
   // =========================================
-  // Cossora HLS 视频识别（修复 /api-embed/.../index.m3u8?token=... 直链识别）
+  // Cossora HLS 视频识别
   // =========================================
   function validCossoraHls(raw) {
     try {
@@ -306,12 +306,10 @@
       targets.push({ id: 'video-' + targets.length, kind, url: absUrl });
     }
 
-    // 1. 优先从 HTML 文本/属性中提取完整的 .m3u8 直链（保留 ?token=... 参数）
     for (const url of extractHlsUrls(html)) {
       add('hls', url);
     }
 
-    // 2. 扫描 DOM 节点中的 video / source / iframe / data-*
     for (const node of doc.querySelectorAll('video, source, iframe, a[href], [data-src], [data-lazy-src], [data-iframe], [data-video]')) {
       const attrs = [
         node.getAttribute('src'),
@@ -331,7 +329,6 @@
       }
     }
 
-    // 3. 正则兜底匹配内嵌 player 页地址
     const cleanHtml = html.replace(/\\\//g, '/').replace(/&amp;/g, '&').replace(/&#038;/g, '&');
     const frameRegex = /https:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/(?:api-embed|embed)\/[0-9a-zA-Z_-]+(?:\/)?(?:\?[^"'<>\\\s]*)?/gi;
     let fMatch;
@@ -608,8 +605,15 @@
     return [];
   }
 
-  function buildHlsStreamList(urls) {
-    const sorted = [...urls].sort((a, b) => {
+  async function getHlsSources(source, post, videoId) {
+    const targets = videoTargets(post);
+    const target = targets.find(v => v.id === videoId) || targets[0];
+    if (!target) throw Park.error('NOT_FOUND', '视频编号不存在');
+
+    const urls = await resolveHlsTarget(source, target);
+    if (!urls.length) throw Park.error('UNSUPPORTED', '没有找到有效的 HLS 视频清单');
+
+    urls.sort((a, b) => {
       const aMaster = /master(?:_\d+p)?\.m3u8/i.test(a);
       const bMaster = /master(?:_\d+p)?\.m3u8/i.test(b);
       if (aMaster && !bMaster) return -1;
@@ -619,7 +623,7 @@
       return qb - qa;
     });
 
-    return sorted.map((url, index) => {
+    return urls.map((url, index) => {
       const match = url.match(/(\d+)p\.m3u8/i);
       const quality = match ? Number(match[1]) : 0;
       return {
@@ -636,21 +640,10 @@
     });
   }
 
-  async function getHlsSources(source, post, videoId) {
-    const targets = videoTargets(post);
-    const target = targets.find(v => v.id === videoId) || targets[0];
-    if (!target) throw Park.error('NOT_FOUND', '视频编号不存在');
-
-    const urls = await resolveHlsTarget(source, target);
-    if (!urls.length) throw Park.error('UNSUPPORTED', '没有找到有效的 HLS 视频清单');
-
-    return buildHlsStreamList(urls);
-  }
-
   Park.register({
     key: SITE.key,
     name: SITE.name,
-    version: '0.1.4',
+    version: '0.1.5',
     minAppVersion: '0.9.2',
 
     type: 'comic',
@@ -755,7 +748,6 @@
       const post = await getPost(this, id);
       const entry = item(post);
       const pages = images(post);
-      const targets = videoTargets(post);
       const groups = ['category', 'post_tag']
         .map(taxonomy => ({
           namespace: taxonomy === 'category' ? 'category' : 'tag',
@@ -768,43 +760,17 @@
         }))
         .filter(g => g.tags.length);
 
-      // 构造章节/剧集：同时支持原生图集阅读下载 + 附带视频播放下载
-      const chapters = [];
-      if (pages.length) {
-        chapters.push({
-          id: 'images',
-          title: `整套写真 (${pages.length}P)`
-        });
-      }
-      targets.forEach((v, idx) => {
-        chapters.push({
-          id: v.id,
-          title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频 (点击播放/下载)',
-          mediaKind: 'video'
-        });
-      });
-
-      // 图片预览列表：有图集则展示全部预览图；纯视频帖子则回退使用封面图预览
       const previewPages = pages.length
         ? pages
         : (entry.cover ? [{ url: entry.cover }] : []);
 
-      // 兼容详情页顶层 videos 列表（供客户端在详情页直接渲染视频入口）
-      const detailVideos = targets.map((v, idx) => ({
-        id: v.id,
-        title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频',
-        cover: entry.cover,
-        ...(v.kind === 'hls' ? { sources: buildHlsStreamList([v.url]) } : {})
-      }));
-
+      // 保持与官方源一致的单章结构（不返回多章节 chapters 与额外 videos），以触发官方原生「开始阅读 + 预览」网格界面
       return {
         ...entry,
         url: hostAllowed(post.link) ? post.link : SITE.home,
         authors: [],
         description: text(post.excerpt && post.excerpt.rendered),
         tags: groups,
-        ...(chapters.length > 1 ? { chapters } : {}),
-        ...(detailVideos.length ? { videos: detailVideos } : {}),
         previews: previewPages.map((p, index) => ({
           index,
           url: p.url,
@@ -814,11 +780,8 @@
       };
     },
 
-    async chapter(id, chapterId) {
+    async chapter(id) {
       const post = await getPost(this, id);
-      if (chapterId && String(chapterId).startsWith('video-')) {
-        return { pages: [] };
-      }
       return {
         pages: images(post)
       };

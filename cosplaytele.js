@@ -768,28 +768,12 @@
         }))
         .filter(g => g.tags.length);
 
-      // 构造章节/剧集：同时支持原生图集阅读下载 + 附带视频播放下载
-      const chapters = [];
-      if (pages.length) {
-        chapters.push({
-          id: 'images',
-          title: `整套写真 (${pages.length}P)`
-        });
-      }
-      targets.forEach((v, idx) => {
-        chapters.push({
-          id: v.id,
-          title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频 (点击播放/下载)',
-          mediaKind: 'video'
-        });
-      });
-
       // 图片预览列表：有图集则展示全部预览图；纯视频帖子则回退使用封面图预览
       const previewPages = pages.length
         ? pages
         : (entry.cover ? [{ url: entry.cover }] : []);
 
-      // 兼容详情页顶层 videos 列表（供客户端在详情页直接渲染视频入口）
+      // 保留顶层 videos 列表（供支持顶层视频渲染的客户端在详情页展示视频入口，且不占用 chapters 导致预览图被隐藏）
       const detailVideos = targets.map((v, idx) => ({
         id: v.id,
         title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频',
@@ -803,7 +787,6 @@
         authors: [],
         description: text(post.excerpt && post.excerpt.rendered),
         tags: groups,
-        ...(chapters.length > 1 ? { chapters } : {}),
         ...(detailVideos.length ? { videos: detailVideos } : {}),
         previews: previewPages.map((p, index) => ({
           index,

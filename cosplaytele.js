@@ -224,7 +224,12 @@
       pages: pages.length,
       uploaded: post.date || '',
       category,
-      ...(size.width > 0 && size.height > 0 ? { coverAspect: size.width / size.height } : {}),
+      mediaKind: 'article',
+
+      ...(size.width > 0 && size.height > 0
+    ? {coverAspect: size.width / size.height}
+    : {}),
+
       tags: terms(post, 'post_tag').map(t => text(t.name))
     };
   }
@@ -587,6 +592,253 @@
       };
     });
   }
+  
+  // =========================================
+  // CosplayTele Mixed Media / HLS Extension
+  // =========================================
+
+  function isCossoraPlayer(url) {
+    try {
+      const u = new URL(url);
+      return u.protocol === 'https:' &&
+        u.hostname === 'cossora.stream' &&
+        (!u.port || u.port === '443') &&
+        !u.username && !u.password &&
+        /^\/api-embed\/[0-9a-f-]+(?:\/|$)/i.test(u.pathname);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function validCossoraHls(raw) {
+    try {
+      const u = new URL(raw);
+      return u.protocol === 'https:' &&
+        u.hostname === 'cossora.stream' &&
+        (!u.port || u.port === '443') &&
+        !u.username && !u.password &&
+        /^\/api-embed\/[0-9a-f-]+\/[^/]+\.m3u8$/i.test(u.pathname) &&
+        u.searchParams.has('token');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // 从 HTML / JS 中寻找 HLS 地址
+  function extractHlsUrls(html) {
+    const source = String(html || '')
+      .replace(/\\\//g, '/')
+      .replace(/&amp;/g, '&')
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\u003d/gi, '=');
+
+    const regex =
+      /https:\/\/cossora\.stream\/api-embed\/[0-9a-f-]+\/[^"'<>\\\s]*?\.m3u8(?:\?[^"'<>\\\s]*)?/gi;
+
+    const result = [];
+    let match;
+
+    while ((match = regex.exec(source))) {
+      const url = match[0].replace(/[),;]+$/, '');
+
+      if (validCossoraHls(url) && !result.includes(url)) {
+        result.push(url);
+      }
+    }
+
+    return result;
+  }
+
+  // 获取作品中的视频入口，ID 按原始 DOM 顺序稳定生成
+  function videoTargets(post) {
+    const html = post.content?.rendered || '';
+    const doc = Park.html.parse(html);
+    const targets = [];
+    const seen = new Set();
+
+    function add(kind, url) {
+      if (!url) return;
+
+      const key = kind + ':' + url;
+      if (seen.has(key)) return;
+
+      seen.add(key);
+      targets.push({
+        id: 'video-' + targets.length,
+        kind,
+        url
+      });
+    }
+
+    for (const node of doc.querySelectorAll(
+      'iframe[src], video[src], video source[src], a[href]'
+    )) {
+      const tag = node.tagName.toLowerCase();
+
+      const raw =
+        node.getAttribute('src') ||
+        node.getAttribute('href') ||
+        node.getAttribute('data-src') ||
+        '';
+
+      if (tag === 'iframe' && isCossoraPlayer(raw)) {
+        add('frame', raw);
+      } else if (validCossoraHls(raw)) {
+        add('hls', raw);
+      }
+    }
+
+    // 兼容视频地址直接写在 WordPress 内容或脚本中的情况
+    const direct = extractHlsUrls(html);
+
+    for (const url of direct) {
+      if (!targets.some(t => t.kind === 'hls' && t.url === url)) {
+        add('hls', url);
+      }
+    }
+
+    return targets;
+  }
+
+  // 解析单个视频入口
+  async function resolveHlsTarget(source, target) {
+    if (target.kind === 'hls') {
+      return [target.url];
+    }
+
+    if (target.kind === 'frame') {
+      const html = await source.http.text(target.url);
+      return extractHlsUrls(html);
+    }
+
+    return [];
+  }
+
+  // 获取视频源；不缓存签名 URL
+  async function getHlsSources(source, post, videoId) {
+    const targets = videoTargets(post);
+    const target = targets.find(v => v.id === videoId);
+
+    if (!target) {
+      throw Park.error('NOT_FOUND', '视频编号不存在');
+    }
+
+    const urls = await resolveHlsTarget(source, target);
+
+    if (!urls.length) {
+      throw Park.error(
+        'UNSUPPORTED',
+        '没有找到有效的 HLS 视频清单'
+      );
+    }
+
+    return urls.map((url, index) => {
+      const name = new URL(url).pathname.split('/').pop();
+
+      return {
+        quality: 0,
+        label: '自动画质',
+        url,
+        format: 'hls',
+        preferred: index === 0,
+        headers: {
+          Referer: SITE.home + '/'
+        }
+      };
+    });
+  }
+
+  // 按原页面媒体顺序生成详情块
+  function mixedMediaBlocks(post) {
+    const html = post.content?.rendered || '';
+    const doc = Park.html.parse(html);
+    const blocks = [];
+    const targets = videoTargets(post);
+    let videoIndex = 0;
+    const seenImages = new Set();
+
+    for (const node of doc.querySelectorAll(
+      'img, iframe, video, a[href]'
+    )) {
+      const tag = node.tagName.toLowerCase();
+
+      if (tag === 'img') {
+        const raw =
+          node.getAttribute('data-src') ||
+          node.getAttribute('src') || '';
+
+        const url = Park.html.unescape(raw).trim();
+
+        if (
+          imageAllowed(url) &&
+          /\.(?:jpe?g|png|webp|gif)$/i.test(
+            new URL(url).pathname
+          ) &&
+          !seenImages.has(url)
+        ) {
+          seenImages.add(url);
+          blocks.push({
+            type: 'image',
+            url
+          });
+        }
+      }
+
+      if (tag === 'iframe' && isCossoraPlayer(
+        node.getAttribute('src') || ''
+      )) {
+        const target = targets[videoIndex++];
+
+        if (target) {
+          blocks.push({
+            type: 'video',
+            id: target.id
+          });
+        }
+      }
+
+      if (tag === 'video' || tag === 'a') {
+        const raw =
+          node.getAttribute('src') ||
+          node.getAttribute('href') || '';
+
+        if (validCossoraHls(raw)) {
+          const target = targets.find(t =>
+            t.kind === 'hls' && t.url === raw
+          );
+
+          if (target && !blocks.some(b =>
+            b.type === 'video' && b.id === target.id
+          )) {
+            blocks.push({
+              type: 'video',
+              id: target.id
+            });
+          }
+        }
+      }
+    }
+
+    // 如果 M3U8 仅存在于内嵌 JS，而不是 iframe 节点，
+    // 将视频组件追加到正文末尾。
+    for (const target of targets) {
+      if (!blocks.some(b =>
+        b.type === 'video' && b.id === target.id
+      )) {
+        blocks.push({
+          type: 'video',
+          id: target.id
+        });
+      }
+    }
+
+    if (!blocks.length) {
+      throw Park.error('NOT_FOUND', '作品没有可显示的图片或视频');
+    }
+
+    return blocks;
+  }
+
   //part5
   Park.register({
     i18n: {
@@ -619,25 +871,46 @@
         "CosplayTele": "CosplayTele"
       }
     },
+
+    //domains: [SITE.domain],
+    language: SITE.language,
+    //network: { mode: 'native', vpnHint: true },
+    /*media: {
+      mode: 'native',
+      origin: SITE.home
+    },*/
+    
     key: SITE.key,
     name: SITE.name,
     version: '0.0.8',
     minAppVersion: '0.9.2',
-    type: 'comic',
-    category: 'gallery',
+
+    type: 'article',
+    category: 'feed',
+
     color: SITE.color,
     description: SITE.description,
     homepage: SITE.home,
-    domains: [SITE.domain],
-    language: SITE.language,
-    network: { mode: 'native', vpnHint: true },
+
+    domains: [
+      'cosplaytele.com',
+      'cossora.stream'
+    ],
+
+    network: {
+      mode: 'native',
+      vpnHint: true
+    },
+
     media: {
       mode: 'native',
-      origin: SITE.home
+      origin: 'https://cosplaytele.com'
     },
+
     imageHeaders: {
       Referer: SITE.home + '/'
     },
+    
     linkPatterns: [SITE.domain.replace(/\./g, '\\.') + '/([^/?#]+)(?:/|[?#]|$)'],
     idPattern: '^[1-9]\\d{0,14}$',
     defaultFeed: SITE.key === 'pixibb' ? 'recommend' : 'popular',
@@ -747,48 +1020,76 @@
       const post = await getPost(this, id);
       const entry = item(post);
       const groups = ['category', 'post_tag']
+      
         .map(taxonomy => ({
-          namespace: taxonomy === 'category' ? 'category' : 'tag',
-          label: taxonomy === 'category' ? '分类' : '标签',
+          namespace: taxonomy === 'category'? 'category': 'tag',
+
+      label: taxonomy === 'category'
+        ? '分类'
+        : '标签',
+
           tags: terms(post, taxonomy).map(term => ({
             name: text(term.name),
             keyword: '',
             filters: {
-              [taxonomy === 'category' ? 'category' : 'tag']: String(term.id)
+              [taxonomy === 'category'
+? 'category': 'tag']: String(term.id)
             }
           }))
         }))
         .filter(g => g.tags.length);
 
-      let hasVideo = false;
-      try {
-        await getHlsVideos(this, post);
-        hasVideo = true;
-      } catch (_) { }
-
       return {
         ...entry,
-        mediaKind: hasVideo ? 'mixed' : 'comic',
-        url: hostAllowed(post.link) ? post.link : SITE.home,
-        chapters: null,
-        singleChapterId: '_',
+
+        mediaKind: 'article',
+
+        url: hostAllowed(post.link)? post.link: SITE.home,
         authors: [],
-        thumbnails: images(post).map(page => page.url),
-        description: text(post.excerpt && post.excerpt.rendered),
-        tags: groups
+        description: text(
+          post.excerpt && post.excerpt.rendered
+        ),
+
+        tags: groups,
+
+    // 关键：图片和视频按照原网页顺序显示
+        blocks: mixedMediaBlocks(post)
       };
     },
-
+    
     async chapter(id) {
       return {
         pages: images(await getPost(this, id))
       };
     },
-
-    // HLS 原生视频播放和下载
-    async videos(id, episodeId = '_') {
+    
+    
+    async videos(id, videoId) {
       const post = await getPost(this, id);
-      return await getHlsVideos(this, post);
+
+      return await getHlsSources(
+        this,
+        post,
+        String(videoId)
+      );
+    },
+
+    async webVideo(id, videoId) {
+      const post = await getPost(this, id);
+
+      return {
+        url: hostAllowed(post.link)
+          ? post.link
+          : SITE.home,
+
+        navigationDomains: [
+          SITE.domain
+        ],
+
+        frameDomains: [
+          'cossora.stream'
+        ]
+      };
     },
 
     // 网页播放器备用模式
@@ -818,6 +1119,8 @@
     ]
   });
 })();
+
+
 // 更新订阅维度由本站插件声明，保留原有浏览入口。
 Park.enableUpdateSubscriptions(Park.__pending, {"dimensions":[{"key":"search","label":"搜索关键词","hint":"输入作品、作者或话题关键词"},{"key":"filter","label":"标签或作者筛选","hint":"从详情页标签菜单添加"}]});
 

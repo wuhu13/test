@@ -3,16 +3,16 @@
   "apiVersion": 2,
   "sources": [
     {
-      "key": "pixibb-cosplay",
-      "name": "PixiBB Cosplay",
-      "version": "0.1.0",
-      "minAppVersion": "0.15.0",
-      "type": "comic",
-      "category": "gallery",
-      "description": "PixiBB Cosplay 完整翻页取图（修复官方仅约 10 张）",
-      "file": "pixibb-cosplay.js",
-      "apiVersion": 2,
-      "sha256": "7be697aa665e23089603404cee2ee637e46a16b8614ad7666f3e5389170ca695"
+  "key": "pixibb-cosplay",
+  "name": "PixiBB Cosplay",
+  "version": "0.1.1",
+  "minAppVersion": "0.15.0",
+  "type": "comic",
+  "category": "gallery",
+  "description": "PixiBB Cosplay：完整翻页/序号展开，排除侧栏推荐",
+  "file": "pixibb-cosplay.js",
+  "apiVersion": 2,
+  "sha256": "95cea1dd2d2770b6e959e8a1e0a639f9e58faf2fb3fd37baa24fb35e22d589d2"
     }
   ]
 }

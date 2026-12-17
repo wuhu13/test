@@ -543,7 +543,7 @@
     },
     key: SITE.key,
     name: SITE.name,
-    version: '0.2.5',
+    version: '0.2.6',
     minAppVersion: '0.9.2',
     type: 'comic',
     category: 'gallery',

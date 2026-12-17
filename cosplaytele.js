@@ -31,7 +31,6 @@
   const EXCLUDES = { categories: SITE.excludeCategories, tags: SITE.excludeTags };
   const cache = new Map();
   const popularCache = new Map();
-  const videoCache = new Map();
 
   const option = {
     key: 'rating',
@@ -203,19 +202,8 @@
   }
 
   // =========================================
-  // Cossora HLS 视频识别（支持直接匹配 /api-embed/<uuid>/index.m3u8?token=... 以及 embed 页与 UUID 反查）
+  // Cossora HLS 视频识别
   // =========================================
-  function normalizeEscapes(raw) {
-    return String(raw || '')
-      .replace(/\\\//g, '/')
-      .replace(/&amp;/g, '&')
-      .replace(/&#038;/g, '&')
-      .replace(/&#x2F;/gi, '/')
-      .replace(/\\u0026/gi, '&')
-      .replace(/\\u003d/gi, '=')
-      .replace(/\\u002f/gi, '/');
-  }
-
   function validCossoraHls(raw) {
     try {
       const u = new URL(raw, SITE.home);
@@ -229,9 +217,29 @@
     }
   }
 
+  function isCossoraPlayer(url) {
+    try {
+      const u = new URL(url, SITE.home);
+      if (validCossoraHls(u.href)) return false;
+      return u.protocol === 'https:' &&
+        (u.hostname === HLS_HOST || u.hostname.endsWith('.' + HLS_HOST)) &&
+        (!u.port || u.port === '443') &&
+        !u.username && !u.password &&
+        /^\/(?:api-embed|embed|play|v)\/[0-9a-zA-Z_-]+(?:\/)?$/i.test(u.pathname);
+    } catch (_) {
+      return false;
+    }
+  }
+
   function extractHlsUrls(html) {
-    const source = normalizeEscapes(html);
-    const regex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/[^"'<>\\\s)]*?\.m3u8(?:\?[^"'<>\\\s)]*)?/gi;
+    const source = String(html || '')
+      .replace(/\\\//g, '/')
+      .replace(/&amp;/g, '&')
+      .replace(/&#038;/g, '&')
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\u003d/gi, '=');
+
+    const regex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/[^"'<>\\\s]*?\.m3u8(?:\?[^"'<>\\\s]*)?/gi;
     const result = [];
     let match;
 
@@ -244,110 +252,84 @@
     return result;
   }
 
-  // 从 HTML / JSON / script 中提取 cossora.stream 的 embed 播放器页或 video UUID
-  function extractCossoraEmbeds(html) {
-    const source = normalizeEscapes(html);
-    const embeds = [];
-    const seen = new Set();
-
-    function pushEmbed(url) {
-      try {
-        const u = new URL(url, SITE.home);
-        if (u.protocol !== 'https:' && u.protocol !== 'http:') return;
-        u.protocol = 'https:';
-        if (u.hostname !== HLS_HOST && !u.hostname.endsWith('.' + HLS_HOST)) return;
-        // 排除已经结尾是 .m3u8 的直链，避免重复
-        if (/\.m3u8$/i.test(u.pathname)) return;
-        const clean = u.href;
-        if (!seen.has(clean)) {
-          seen.add(clean);
-          embeds.push(clean);
-        }
-      } catch (_) {}
-    }
-
-    // 1. 匹配任意包含 cossora.stream/(api-embed|embed|v|video|player)/<id> 的完整 URL（允许带参数或后缀）
-    const urlRegex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/(?:api-embed|embed|v|video|player)\/[0-9a-zA-Z_-]+(?:\/[^"'<>\\\s)]*)?/gi;
-    let m;
-    while ((m = urlRegex.exec(source))) {
-      const raw = m[0].replace(/[),;'"]+$/, '');
-      if (!/\.m3u8(?:\?|$)/i.test(raw)) {
-        pushEmbed(raw);
-      }
-    }
-
-    // 2. 匹配短码或 JSON 配置中单独出现的 cossora 视频 UUID（如 data-video-id="43b49d82-317e-47aa-b103-d11a9db3e5f3" 或 "videoId":"..."）
-    if (!embeds.length && /cossora/i.test(source)) {
-      const uuidRegex = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-      let uMatch;
-      while ((uMatch = uuidRegex.exec(source))) {
-        pushEmbed(`https://${HLS_HOST}/api-embed/${uMatch[0]}`);
-      }
-    }
-
-    return embeds;
-  }
-
-  function extractTargetsFromBlob(blob) {
-    const targets = [];
-    const seen = new Set();
-
-    function add(kind, url) {
-      if (!url) return;
-      const key = kind + ':' + url;
-      if (seen.has(key)) return;
-      seen.add(key);
-      targets.push({ id: 'video-' + targets.length, kind, url });
-    }
-
-    // 1. 优先直接匹配完整 .m3u8?token=... 直链
-    for (const hls of extractHlsUrls(blob)) {
-      add('hls', hls);
-    }
-
-    // 2. 匹配 cossora.stream/api-embed/<uuid> 等嵌入页链接（后续自动请求它换取带最新 IP token 的 .m3u8）
-    for (const emb of extractCossoraEmbeds(blob)) {
-      add('frame', emb);
-    }
-
-    return targets;
-  }
-
   function videoTargets(post) {
-    const blob = [
+    const html = [
       post.content?.rendered || '',
       post.excerpt?.rendered || '',
       post.meta ? JSON.stringify(post.meta) : '',
       post.acf ? JSON.stringify(post.acf) : ''
     ].join('\n');
-    return extractTargetsFromBlob(blob);
-  }
 
-  // 解析单个帖子全部视频源（优先查 REST API 数据，其次实时抓取帖子原网页 HTML）
-  async function resolvePostVideos(source, post) {
-    const postId = String(post.id);
-    const cached = videoCache.get(postId);
-    if (cached && Date.now() - cached.time < 2 * 60 * 1000) {
-      return cached.targets;
+    const doc = Park.html.parse(html);
+    const targets = [];
+    const seen = new Set();
+
+    function add(kind, url) {
+      if (!url) return;
+      let absUrl;
+      try {
+        absUrl = new URL(Park.html.unescape(url).trim(), SITE.home).href.replace(/^http:/i, 'https:');
+      } catch (_) {
+        return;
+      }
+      const key = kind + ':' + absUrl;
+      if (seen.has(key)) return;
+      seen.add(key);
+      targets.push({ id: 'video-' + targets.length, kind, url: absUrl });
     }
 
-    let targets = videoTargets(post);
-    if (!targets.length) {
-      const postUrl = hostAllowed(post.link) ? post.link : (SITE.home + '/?p=' + postId);
-      try {
-        const html = await source.http.text(postUrl, {
-          headers: { Referer: SITE.home + '/' }
-        });
-        targets = extractTargetsFromBlob(html);
-      } catch (_) {
-        targets = [];
+    for (const url of extractHlsUrls(html)) {
+      add('hls', url);
+    }
+
+    for (const node of doc.querySelectorAll('video, source, iframe, a[href], [data-src], [data-lazy-src], [data-iframe], [data-video]')) {
+      const attrs = [
+        node.getAttribute('src'),
+        node.getAttribute('data-src'),
+        node.getAttribute('data-lazy-src'),
+        node.getAttribute('data-iframe'),
+        node.getAttribute('data-video'),
+        node.getAttribute('href')
+      ];
+      for (const raw of attrs) {
+        if (!raw) continue;
+        if (validCossoraHls(raw)) {
+          add('hls', raw);
+        } else if (isCossoraPlayer(raw)) {
+          add('frame', raw);
+        }
       }
     }
 
-    videoCache.delete(postId);
-    videoCache.set(postId, { time: Date.now(), targets });
-    while (videoCache.size > 30) {
-      videoCache.delete(videoCache.keys().next().value);
+    const cleanHtml = html.replace(/\\\//g, '/').replace(/&amp;/g, '&').replace(/&#038;/g, '&');
+    const frameRegex = /https?:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/(?:api-embed|embed|play|v)\/[0-9a-zA-Z_-]+(?:\/)?(?:\?[^"'<>\\\s]*)?/gi;
+    let fMatch;
+    while ((fMatch = frameRegex.exec(cleanHtml))) {
+      const fUrl = fMatch[0].replace(/^http:/i, 'https:').replace(/[),;'"]+$/, '');
+      if (!validCossoraHls(fUrl) && !targets.some(t => t.url === fUrl)) {
+        add('frame', fUrl);
+      }
+    }
+
+    return targets;
+  }
+
+  async function scrapePostVideos(source, post) {
+    const postUrl = hostAllowed(post.link) ? post.link : (SITE.home + '/?p=' + post.id);
+    try {
+      const pageHtml = await source.http.text(postUrl, {
+        headers: { Referer: SITE.home + '/' }
+      });
+      return videoTargets({ content: { rendered: pageHtml } });
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function allVideoTargets(source, post) {
+    let targets = videoTargets(post);
+    if (!targets.length) {
+      targets = await scrapePostVideos(source, post);
     }
     return targets;
   }
@@ -359,9 +341,7 @@
     const mediaUrl = media && media.source_url;
     const cover = imageAllowed(mediaUrl) ? mediaUrl : (pages[0] && pages[0].url || '');
 
-    // 放宽列表过滤：只要标题有效且有图片/视频/封面/分类任意一项即可显示，防止纯视频帖在列表页被过滤掉
-    const hasMeta = (post.categories || []).length > 0 || (post.tags || []).length > 0;
-    if ((!pages.length && !videos.length && !cover && !hasMeta) || !title(post)) return null;
+    if ((!pages.length && !videos.length) || !title(post)) return null;
 
     const size = imageAllowed(mediaUrl) ? (media.media_details || {}) : (pages[0] || {});
     const category = terms(post, 'category').map(t => text(t.name)).join(' · ');
@@ -606,24 +586,13 @@
     return post;
   }
 
-  // 请求 cossora.stream/api-embed/<uuid> 换取带当前 IP token 的 index.m3u8?token=... 直链
   async function resolveHlsTarget(source, target) {
     if (target.kind === 'hls') return [target.url];
     if (target.kind === 'frame') {
-      const response = await source.http.get(target.url, {
-        headers: {
-          Referer: SITE.home + '/',
-          Origin: SITE.home,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-        }
+      const html = await source.http.text(target.url, {
+        headers: { Referer: SITE.home + '/' }
       });
-      if (!response.ok) return [];
-      const body = response.text();
-      // 若 embed 接口直接返回 EXT-X-STREAM-INF / EXTINF 的 m3u8 内容，说明 target.url 本身就是可播清单
-      if (/^#EXTM3U/m.test(body)) {
-        return [target.url];
-      }
-      return extractHlsUrls(body);
+      return extractHlsUrls(html);
     }
     return [];
   }
@@ -649,15 +618,15 @@
         format: 'hls',
         preferred: index === 0,
         headers: {
-          Referer: 'https://' + HLS_HOST + '/',
-          Origin: 'https://' + HLS_HOST
+          Referer: SITE.home + '/',
+          Origin: SITE.home
         }
       };
     });
   }
 
   async function getHlsSources(source, post, videoId) {
-    const targets = await resolvePostVideos(source, post);
+    const targets = await allVideoTargets(source, post);
     const target = targets.find(v => v.id === videoId) || targets[0];
     if (!target) throw Park.error('NOT_FOUND', '视频编号不存在');
 
@@ -670,7 +639,7 @@
   Park.register({
     key: SITE.key,
     name: SITE.name,
-    version: '0.1.8',
+    version: '0.1.7',
     minAppVersion: '0.9.2',
 
     type: 'comic',
@@ -679,7 +648,7 @@
     color: SITE.color,
     language: SITE.language,
     description: SITE.description,
-    homepage: SITE.home + '/',
+    homepage: SITE.home,
 
     domains: [SITE.domain, HLS_HOST],
     network: { mode: 'native', vpnHint: true },
@@ -775,7 +744,7 @@
       const post = await getPost(this, id);
       const entry = item(post);
       const pages = images(post);
-      const targets = await resolvePostVideos(this, post);
+      const targets = await allVideoTargets(this, post);
       const groups = ['category', 'post_tag']
         .map(taxonomy => ({
           namespace: taxonomy === 'category' ? 'category' : 'tag',
@@ -788,6 +757,9 @@
         }))
         .filter(g => g.tags.length);
 
+      // 核心修复：恢复第一版 [source: 2] 的 chapters 结构，并保留 thumbnails 预览
+      // HentaiPark 规则：在 type: 'comic' 模式下，视频入口必须作为带 mediaKind: 'video' 的 chapter 项注册，
+      // 这样点击视频章节时客户端才会调用 videos(id, chapterId) / webVideo(id, chapterId)，而不是当成漫画图片章节去读 pages！
       const chapters = [];
       if (pages.length) {
         chapters.push({
@@ -814,14 +786,16 @@
         ...entry,
         url: hostAllowed(post.link) ? post.link : SITE.home,
         authors: [],
-        description: text(post.excerpt && post.excerpt.rendered),
-        tags: groups,
-        chapters: chapters.length > 1 ? chapters : null,
+        thumbnails: pages.map(page => page.url),
+        // 当存在视频时，保留多章节列表使客户端走视频播放器通道；纯图集时设为 null 显示缩略图网格
+        chapters: targets.length ? chapters : null,
         ...(detailVideos.length ? { videos: detailVideos } : {}),
-        thumbnails: pages.map(page => page.url)
+        description: text(post.excerpt && post.excerpt.rendered),
+        tags: groups
       };
     },
 
+    // 对齐第一版 [source: 2]：纯图片章节返回 images(post)，视频章节由客户端通过 mediaKind: 'video' 路由至 videos/webVideo
     async chapter(id, chapterId) {
       const post = await getPost(this, id);
       if (chapterId && String(chapterId).startsWith('video-')) {
@@ -839,7 +813,7 @@
 
     async webVideo(id, videoId = 'video-0') {
       const post = await getPost(this, id);
-      const targets = await resolvePostVideos(this, post);
+      const targets = await allVideoTargets(this, post);
       const target = targets.find(v => v.id === videoId) || targets[0];
       return {
         url: target ? target.url : (hostAllowed(post.link) ? post.link : SITE.home),

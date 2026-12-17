@@ -1,0 +1,22 @@
+
+{
+  "key": "cosplaytele",
+  "name": "CosplayTele",
+  "version": "0.0.8",
+  "minAppVersion": "0.9.2",
+  "type": "comic",
+  "category": "gallery",
+  "url": "https://cosplaytele.com/",
+  "script": "cosplaytele.js",
+  "enabled": true,
+  "description": "CosplayTele 图集与 HLS 视频增强插件，支持图片浏览、视频识别、原生 HLS 播放和网页播放器回退。",
+  "media": {
+    "mode": "native",
+    "formats": [
+      "hls"
+    ],
+    "domains": [
+      "cossora.stream"
+    ]
+  }
+}

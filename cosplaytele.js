@@ -138,7 +138,7 @@
   }
 
   // =========================================
-  // Cossora HLS 视频识别（优先解析 master_1920p.m3u8 等实际媒体流，index.m3u8 作为备用）
+  // Cossora HLS 视频识别（优先 master_1920p.m3u8，index.m3u8 作为备用）
   // =========================================
   function normalizeEscapes(raw) {
     return String(raw || '')
@@ -304,7 +304,6 @@
 
     const size = imageAllowed(mediaUrl) ? (media.media_details || {}) : (pages[0] || {});
     const category = terms(post, 'category').map(t => text(t.name)).join(' · ');
-    const coverAspect = (size.width > 0 && size.height > 0) ? (size.width / size.height) : 0.72;
 
     return {
       id: String(post.id),
@@ -313,7 +312,7 @@
       pages: pages.length,
       uploaded: post.date || '',
       category,
-      coverAspect,
+      ...(size.width > 0 && size.height > 0 ? { coverAspect: size.width / size.height } : {}),
       tags: terms(post, 'post_tag').map(t => text(t.name))
     };
   }
@@ -454,7 +453,6 @@
     return post;
   }
 
-  // 解析 M3U8 清单内部引用的子播放列表（如 index.m3u8 内部的 master_1920p.m3u8?token=...）
   function extractRelativeM3u8s(m3u8Text, baseUrl) {
     const results = [];
     const lines = String(m3u8Text || '').split(/\r?\n/);
@@ -473,7 +471,6 @@
     return results;
   }
 
-  // 若某个 URL 是主入口 index.m3u8（包含 #EXT-X-STREAM-INF），进一步展开并提取其中的 master_1920p.m3u8 等实际媒体流
   async function expandMasterIfNeeded(source, urls) {
     const expanded = [];
     const seen = new Set();
@@ -509,7 +506,6 @@
     return expanded;
   }
 
-  // 请求 cossora.stream/api-embed/<uuid> 换取带当前客户端 IP 最新 token 的真实 m3u8 列表
   async function fetchFreshHlsFromEmbed(source, embedUrl) {
     const response = await source.http.get(embedUrl, {
       headers: {
@@ -607,7 +603,7 @@
     },
     key: SITE.key,
     name: SITE.name,
-    version: '0.2.1',
+    version: '0.2.2',
     minAppVersion: '0.9.2',
     type: 'comic',
     category: 'gallery',
@@ -700,6 +696,23 @@
         }))
       })).filter(g => g.tags.length);
 
+      // 关键修复 1：comic 类型插件在宿主 UI 中依赖 chapters 数组渲染章节/视频入口按钮，仅有 videos 字段时在 type:'comic' 下不会显示视频按钮！
+      // 因此必须同时返回 chapters（当存在视频时生成图片章节 + 视频章节）与 videos 数组，才能恢复详情页的“附带视频”入口。
+      const chapters = [];
+      if (pages.length) {
+        chapters.push({
+          id: 'images',
+          title: `整套写真 (${pages.length}P)`
+        });
+      }
+      targets.forEach((v, idx) => {
+        chapters.push({
+          id: v.id,
+          title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频 (点击播放)',
+          mediaKind: 'video'
+        });
+      });
+
       const detailVideos = targets.map((v, idx) => ({
         id: v.id,
         title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频',
@@ -709,7 +722,7 @@
       return {
         ...entry,
         url: hostAllowed(post.link) ? post.link : SITE.home,
-        chapters: null,
+        chapters: targets.length ? chapters : null,
         authors: [],
         thumbnails: pages.map(page => page.url),
         description: text(post.excerpt && post.excerpt.rendered),
@@ -718,9 +731,19 @@
       };
     },
 
-    async chapter(id) {
+    // 关键修复 2：避免退出阅读器/视频后画面大幅度抖动
+    // 当从视频章节退出返回详情页时，宿主若误读为空 pages 数组会触发空列表高度塌陷并重新滚动回顶部（产生剧烈抖动）。
+    // 这里统一返回有效图片页（或在纯视频帖时返回封面图占位），消除章节返回时的视口高度突变。
+    async chapter(id, chapterId) {
       const post = await getPost(this, id);
-      return { pages: images(post) };
+      const pages = images(post);
+      if (pages.length) {
+        return { pages };
+      }
+      const entry = item(post);
+      return {
+        pages: entry && entry.cover ? [{ url: entry.cover }] : []
+      };
     },
 
     async videos(id, videoId) {

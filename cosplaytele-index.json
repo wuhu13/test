@@ -6,7 +6,7 @@
     {
       "key": "cosplaytele_enhanced",
       "name": "CosplayTele 增强版",
-      "version": "0.1.5",
+      "version": "0.1.4",
       "minAppVersion": "0.9.2",
       "description": "CosplayTele 图集、混合媒体及 HLS 视频播放增强插件",
       "url": "https://wuhu13.github.io/test/cosplaytele.js",

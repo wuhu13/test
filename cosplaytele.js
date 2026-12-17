@@ -164,63 +164,29 @@
     return true;
   }
 
-  function pickImgUrl(img) {
-    const candidates = [
-      img.getAttribute('data-src'),
-      img.getAttribute('data-lazy-src'),
-      img.getAttribute('data-original'),
-      img.getAttribute('src')
-    ];
-    const srcset = img.getAttribute('data-srcset') || img.getAttribute('srcset') || '';
-    if (srcset) {
-      const items = srcset.split(',')
-        .map(s => s.trim().split(/\s+/))
-        .filter(parts => parts[0]);
-      if (items.length) {
-        items.sort((a, b) => (parseInt(b[1], 10) || 0) - (parseInt(a[1], 10) || 0));
-        candidates.unshift(items[0][0]);
-      }
-    }
-    for (const raw of candidates) {
-      const cleaned = Park.html.unescape(String(raw || '')).trim();
-      if (cleaned && !cleaned.startsWith('data:')) return cleaned;
-    }
-    return '';
-  }
-
+  // 完全对齐官方 source 4 的图片提取逻辑（兼容 data-src / src，严格校验路径与尺寸）
   function images(post) {
     const doc = Park.html.parse(post.content && post.content.rendered || '');
     const out = [];
     const seen = new Set();
 
     for (const img of doc.querySelectorAll('img')) {
-      const url = pickImgUrl(img);
-      if (!imageAllowed(url)) continue;
+      const url = Park.html.unescape(
+        img.getAttribute('data-src') ||
+        img.getAttribute('data-lazy-src') ||
+        img.getAttribute('src') ||
+        ''
+      ).trim();
+      if (!imageAllowed(url) || !/\.(?:jpe?g|png|webp|gif)$/i.test(new URL(url).pathname)) continue;
+      if (!new URL(url).pathname.includes('/wp-content/uploads/')) continue;
 
-      let urlObj;
-      try {
-        urlObj = new URL(url);
-      } catch (_) {
-        continue;
-      }
-      if (!/\.(?:jpe?g|png|webp|gif)$/i.test(urlObj.pathname)) continue;
-      if (!urlObj.pathname.includes('/wp-content/uploads/')) continue;
-
-      // 仅过滤明显的小图标/表情（如 < 150px），避免把正常的竖屏/横屏预览缩略图误过滤
       const width = Number(img.getAttribute('width')) || 0;
       const height = Number(img.getAttribute('height')) || 0;
-      if (width && height && Math.max(width, height) < 150) continue;
+      if ((width && height && Math.max(width, height) < 500) || seen.has(url)) continue;
 
-      // 尝试将 WordPress 裁剪缩略图后缀 (-300x450.jpg) 还原为原图 URL 以提高预览清晰度
-      const cleanUrl = url.replace(/-\d+x\d+(?=\.(?:jpe?g|png|webp|gif)$)/i, '');
-      const finalUrl = imageAllowed(cleanUrl) ? cleanUrl : url;
-
-      if (seen.has(finalUrl)) continue;
-      seen.add(finalUrl);
-
+      seen.add(url);
       out.push({
-        url: finalUrl,
-        thumb: url, // 保留原始小图作为预览缩略图加速加载
+        url,
         ...(width ? { width } : {}),
         ...(height ? { height } : {})
       });
@@ -237,7 +203,7 @@
   }
 
   // =========================================
-  // Cossora HLS 视频识别（修复 /api-embed/.../index.m3u8?token=... 直链识别）
+  // Cossora HLS 视频识别
   // =========================================
   function validCossoraHls(raw) {
     try {
@@ -313,12 +279,10 @@
       targets.push({ id: 'video-' + targets.length, kind, url: absUrl });
     }
 
-    // 1. 优先从 HTML 文本/属性中提取完整的 .m3u8 直链（保留 ?token=... 参数）
     for (const url of extractHlsUrls(html)) {
       add('hls', url);
     }
 
-    // 2. 扫描 DOM 节点中的 video / source / iframe / data-*
     for (const node of doc.querySelectorAll('video, source, iframe, a[href], [data-src], [data-lazy-src], [data-iframe], [data-video]')) {
       const attrs = [
         node.getAttribute('src'),
@@ -338,7 +302,6 @@
       }
     }
 
-    // 3. 正则兜底匹配内嵌 player 页地址
     const cleanHtml = html.replace(/\\\//g, '/').replace(/&amp;/g, '&').replace(/&#038;/g, '&');
     const frameRegex = /https:\/\/(?:[a-z0-9-]+\.)?cossora\.stream\/(?:api-embed|embed)\/[0-9a-zA-Z_-]+(?:\/)?(?:\?[^"'<>\\\s]*)?/gi;
     let fMatch;
@@ -657,7 +620,7 @@
   Park.register({
     key: SITE.key,
     name: SITE.name,
-    version: '0.1.5',
+    version: '0.1.7',
     minAppVersion: '0.9.2',
 
     type: 'comic',
@@ -666,7 +629,7 @@
     color: SITE.color,
     language: SITE.language,
     description: SITE.description,
-    homepage: SITE.home + '/',
+    homepage: SITE.home,
 
     domains: [SITE.domain, HLS_HOST],
     network: { mode: 'native', vpnHint: true },
@@ -775,7 +738,7 @@
         }))
         .filter(g => g.tags.length);
 
-      // 1. 完整保留现有的章节/剧集显示逻辑
+      // 构造章节/剧集：当存在附带视频时保留多章节；若仅有图片则对齐官方 source 4 返回 chapters: null 以激活详情页缩略图网格
       const chapters = [];
       if (pages.length) {
         chapters.push({
@@ -791,22 +754,6 @@
         });
       });
 
-      // 2. 构造预览图数组：优先使用正文全部图片；若为纯视频帖则回退为封面图
-      const previewSource = pages.length
-        ? pages
-        : (entry.cover ? [{ url: entry.cover, thumb: entry.cover }] : []);
-
-      const previews = previewSource.map((p, index) => ({
-        index,
-        page: index + 1,
-        chapterId: pages.length ? 'images' : undefined, // 关联到写真章节，点击预览图可直接跳转对应页码
-        url: p.url,
-        thumb: p.thumb || p.url,
-        ...(p.width ? { width: p.width } : {}),
-        ...(p.height ? { height: p.height } : {})
-      }));
-
-      // 3. 详情页顶层视频入口
       const detailVideos = targets.map((v, idx) => ({
         id: v.id,
         title: targets.length > 1 ? `附带视频 ${idx + 1}` : '附带视频',
@@ -818,12 +765,13 @@
         ...entry,
         url: hostAllowed(post.link) ? post.link : SITE.home,
         authors: [],
-        description: text(post.excerpt && post.excerpt.rendered),
-        tags: groups,
-        // 只要存在章节（哪怕只有 1 个写真章节或 1 个视频章节）都保留 chapters 显示
-        ...(chapters.length ? { chapters } : {}),
+        // 对齐官方 source 4：thumbnails 直接由 images(post).map(page => page.url) 生成
+        thumbnails: pages.map(page => page.url),
+        // 当有多个章节（图片+视频或多视频）时展示章节列表；纯单套图集时设为 null（对齐官方 source 4，确保客户端渲染 thumbnails 预览网格）
+        chapters: chapters.length > 1 ? chapters : null,
         ...(detailVideos.length ? { videos: detailVideos } : {}),
-        previews
+        description: text(post.excerpt && post.excerpt.rendered),
+        tags: groups
       };
     },
 

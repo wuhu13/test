@@ -194,7 +194,7 @@
   }
 
   Park.register({
-    key: 'turbocr', name: 'Turbo.cr', version: '1.4.6', minAppVersion: '0.18.0',
+    key: 'turbocr', name: 'Turbo.cr', version: '1.4.5', minAppVersion: '0.18.0',
     type: 'video', category: 'adult', color: '#2878d0',
     description: 'Turbo.cr 专辑与 /v/ 视频页面；从视频页实际提取 MP4 直链并交给原生播放器。',
     homepage: BASE + '/', domains: ['turbo.cr'],
@@ -257,9 +257,7 @@
         const metaText = nodeText(doc.querySelector('.metarow'));
         const dims = metaText.match(/(\d{2,5})\s*[×x]\s*(\d{2,5})/i);
         const coverAspect = dims ? Number(dims[1]) / Number(dims[2]) : 16/9;
-        // 合集必须放在 chapters：点某一集 → videos(workId, episodeId) 原地播放。
-        // 放进 related[] 会跳进另一个详情页，而不是直接播。
-        let chapterItems = [];
+        let relatedBare = relatedVideoItems(doc, url, vid);
         const albumAnchor = doc.querySelector('a[href*="/a/"]');
         const parentAlbumId = albumAnchor ? albumId(attr(albumAnchor, ['href'])) : '';
         if (parentAlbumId) {
@@ -268,41 +266,22 @@
             const albumDoc = await getDoc(this, albumUrl);
             const albumVideos = videoItems(albumDoc, albumUrl);
             if (albumVideos.length) {
-              chapterItems = albumVideos.map(item => ({
-                id: String(item.id).replace(/^v:/, ''),
-                title: item.title || `视频 ${item.id}`,
-              }));
+              relatedBare = albumVideos.filter(item => String(item.id).replace(/^v:/, '') !== vid);
             }
-          } catch (_) { /* ignore */ }
+          } catch (_) { /* keep related from video page */ }
         }
-        if (!chapterItems.length) {
-          const pageRelated = relatedVideoItems(doc, url, vid);
-          chapterItems = [
-            { id: vid, title },
-            ...pageRelated.map(item => ({
-              id: String(item.id).replace(/^v:/, ''),
-              title: item.title || `视频 ${item.id}`,
-            })),
-          ];
-        } else if (!chapterItems.some(c => c.id === vid)) {
-          chapterItems = [{ id: vid, title }, ...chapterItems];
-        }
-        const seenCh = new Set();
-        const chapters = [];
-        for (const c of chapterItems) {
-          if (!c.id || seenCh.has(c.id)) continue;
-          seenCh.add(c.id);
-          chapters.push(c);
-        }
-        const related = parentAlbumId
-          ? [{ id: `a:${parentAlbumId}`, title: '所属专辑', url: `${BASE}/a/${parentAlbumId}` }]
-          : [];
+        // Chapters use bare ids (episodeId for videos()). Related cards need v: work ids
+        // so tapping them calls detail("v:…") instead of treating the token as an album.
+        const chapters = [{ id: vid, title }, ...relatedBare.map(item => ({
+          id: String(item.id).replace(/^v:/, ''),
+          title: item.title,
+        }))];
+        const related = relatedBare.map(asVideoWork).filter(Boolean);
         return {
           id: `v:${vid}`, title, cover, coverAspect, url, description,
           chapters: chapters.length > 1 ? chapters : null,
           singleChapterId: chapters.length > 1 ? undefined : '_',
-          related,
-          albumId: parentAlbumId ? `a:${parentAlbumId}` : undefined,
+          related, albumId: parentAlbumId ? `a:${parentAlbumId}` : undefined,
         };
       }
 
@@ -319,15 +298,12 @@
           chapters: null, singleChapterId: '_', related: [],
         };
       }
-      // 专辑合集只进 chapters，点集数直接 videos(a:aid, episodeId) 播放，不进 related。
       return {
         id: `a:${aid}`, title, cover, url, description,
-        chapters: vids.map(v => ({
-          id: String(v.id).replace(/^v:/, ''),
-          title: v.title || `视频 ${v.id}`,
-        })),
+        chapters: vids.map(v => ({ id: String(v.id).replace(/^v:/, ''), title: v.title })),
         singleChapterId: undefined,
-        related: [],
+        // Related row is tappable works → must be v: ids
+        related: vids.map(asVideoWork).filter(Boolean),
       };
     },
 
@@ -340,17 +316,10 @@
       }
       if (!vid) {
         const work = normalizeWorkId(id);
-        if (work && work.kind === 'video') {
-          vid = work.id;
-        } else if (work && work.kind === 'album') {
-          // 未选分集时：拉专辑页，默认播第一集
-          try {
-            const albumUrl = `${BASE}/a/${work.id}`;
-            const albumDoc = await getDoc(this, albumUrl);
-            const list = videoItems(albumDoc, albumUrl);
-            if (list.length) vid = String(list[0].id).replace(/^v:/, '');
-          } catch (_) { /* fall through */ }
-          if (!vid) throw Park.error('NOT_FOUND', '专辑中没有可播放的视频');
+        if (work && work.kind === 'video') vid = work.id;
+        else if (work && work.kind === 'album') {
+          // Album id without episode: cannot pick a file
+          throw Park.error('NOT_FOUND', '请选择专辑中的某一集再播放');
         } else {
           vid = String(id || '').replace(/^[avd]:/, '').replace(/^(?:v|d|a)\//, '').trim();
         }

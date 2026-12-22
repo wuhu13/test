@@ -1,7 +1,7 @@
 {
   "key": "turbocr",
   "name": "Turbo.cr",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "entry": "turbocr.js",
   "type": "video"
 }

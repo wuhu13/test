@@ -33,6 +33,25 @@
     const q = s.match(/[?&](?:v|id|video)=([A-Za-z0-9_-]{6,80})(?:&|$)/i);
     return q ? q[1] : '';
   }
+  // Normalize IDs that arrive from linkPatterns (e.g. "a/PhnoFvQG4TR"), resolveLink ("a:…"),
+  // bare paste, or chapter episode ids. Returns { kind: 'album'|'video', id } or null.
+  function normalizeWorkId(value) {
+    const s = String(value || '').trim();
+    if (!s) return null;
+    // Explicit prefixes used by this plugin and by linkPatterns capture groups
+    let m = s.match(/^(?:a[:\/])([A-Za-z0-9_-]{6,80})$/i);
+    if (m) return { kind: 'album', id: m[1] };
+    m = s.match(/^(?:v[:\/]|d[:\/]|video[:\/]|embed[:\/])([A-Za-z0-9_-]{6,80})$/i);
+    if (m) return { kind: 'video', id: m[1] };
+    // Full URL or path containing /a/ or /v|/d|/embed/
+    const a = albumId(s);
+    if (a) return { kind: 'album', id: a };
+    const v = videoId(s);
+    if (v) return { kind: 'video', id: v };
+    // Bare token — treat as album (manual entry / search)
+    if (/^[A-Za-z0-9_-]{6,80}$/.test(s)) return { kind: 'album', id: s };
+    return null;
+  }
   function imageUrl(root, pageUrl) {
     if (!root) return '';
     const img = root.matches && root.matches('img') ? root : root.querySelector('img');
@@ -160,7 +179,7 @@
   }
 
   Park.register({
-    key: 'turbocr', name: 'Turbo.cr', version: '1.4.3', minAppVersion: '0.18.0',
+    key: 'turbocr', name: 'Turbo.cr', version: '1.4.4', minAppVersion: '0.18.0',
     type: 'video', category: 'adult', color: '#2878d0',
     description: 'Turbo.cr 专辑与 /v/ 视频页面；从视频页实际提取 MP4 直链并交给原生播放器。',
     homepage: BASE + '/', domains: ['turbo.cr'],
@@ -174,13 +193,9 @@
     searchHint: '搜索专辑名称，或粘贴 turbo.cr/a/...、turbo.cr/v/... 视频链接。',
 
     resolveLink(input) {
-      const s = String(input || '').trim();
-      const a = albumId(s); if (a) return `a:${a}`;
-      const v = videoId(s); if (v) return `v:${v}`;
-      // A share-link matcher captures the route together with its ID (for example v/abc).
-      // Keep the route type; a bare ID is ambiguous and remains an album only for manual entry.
-      if (/^[A-Za-z0-9_-]{6,80}$/.test(s)) return `a:${s}`;
-      return null;
+      const n = normalizeWorkId(input);
+      if (!n) return null;
+      return n.kind === 'video' ? `v:${n.id}` : `a:${n.id}`;
     },
 
     async feed(key, { page: pageNo = 1 } = {}) {
@@ -210,23 +225,24 @@
     },
 
     async detail(id) {
-      const raw = String(id || '');
-      const isVideo = raw.startsWith('v:') || (!raw.startsWith('a:') && !!videoId(raw));
-      if (isVideo) {
-        const vid = videoId(raw) || raw.replace(/^v:/, '');
+      // linkPatterns capture group is like "a/PhnoFvQG4TR" (slash), resolveLink returns "a:…".
+      // Always normalize before branching — otherwise album ids with "a/" fail the bare-id regex
+      // and surface as NOT_FOUND ("内容不存在或已被删除").
+      const work = normalizeWorkId(id);
+      if (!work) throw Park.error('NOT_FOUND', '无效的 Turbo.cr 编号');
+
+      if (work.kind === 'video') {
+        const vid = work.id;
         const url = `${BASE}/v/${vid}`;
         const doc = await getDoc(this, url);
         const title = nodeText(doc.querySelector('h1')) || meta(doc, 'meta[property="og:title"]') || nodeText(doc.querySelector('title')) || `Turbo.cr 视频 ${vid}`;
         const posterNode = doc.querySelector('video[poster], .video-player video[poster], img[class*="poster"]');
         const cover = safeHttps(meta(doc, 'meta[property="og:image"]') || meta(doc, 'meta[name="twitter:image"]') || attr(posterNode, ['poster','src']), url);
-        const desc = meta(doc, 'meta[name="description"]') || nodeText(doc.querySelector('.description,[class*="description"]'));
+        const description = meta(doc, 'meta[name="description"]') || nodeText(doc.querySelector('.description,[class*="description"]'));
         const metaText = nodeText(doc.querySelector('.metarow'));
         const dims = metaText.match(/(\d{2,5})\s*[×x]\s*(\d{2,5})/i);
         const coverAspect = dims ? Number(dims[1]) / Number(dims[2]) : 16/9;
-        // Turbo.cr 的视频页包含“More from this album”列表；将当前视频和相关视频
-        // 一并作为章节提供，用户可在 HentaiPark 中切换，不再锁定单个视频。
         let related = relatedVideoItems(doc, url, vid);
-        // 若页面指向所属专辑，优先读取专辑完整列表；否则退回视频页可见的相关视频。
         const albumAnchor = doc.querySelector('a[href*="/a/"]');
         const parentAlbumId = albumAnchor ? albumId(attr(albumAnchor, ['href'])) : '';
         if (parentAlbumId) {
@@ -235,37 +251,56 @@
             const albumDoc = await getDoc(this, albumUrl);
             const albumVideos = videoItems(albumDoc, albumUrl);
             if (albumVideos.length) related = albumVideos.filter(item => item.id !== vid);
-          } catch (_) { /* 专辑页不可用时保留当前页可见的相关视频。 */ }
+          } catch (_) { /* keep related from video page */ }
         }
         const chapters = [{ id: vid, title }, ...related.map(item => ({ id: item.id, title: item.title }))];
-        return { id: `v:${vid}`, title, cover, coverAspect, url, description,
+        return {
+          id: `v:${vid}`, title, cover, coverAspect, url, description,
           chapters: chapters.length > 1 ? chapters : null,
           singleChapterId: chapters.length > 1 ? undefined : '_',
-          related, albumId: parentAlbumId ? `a:${parentAlbumId}` : undefined };
-
+          related, albumId: parentAlbumId ? `a:${parentAlbumId}` : undefined,
+        };
       }
-      const aid = raw.replace(/^a:/, '');
-      if (!/^[A-Za-z0-9_-]{6,80}$/.test(aid)) throw Park.error('NOT_FOUND', '无效的 Turbo.cr 专辑编号');
+
+      const aid = work.id;
       const url = `${BASE}/a/${aid}`;
       const doc = await getDoc(this, url);
       const title = nodeText(doc.querySelector('h1')) || meta(doc, 'meta[property="og:title"]') || nodeText(doc.querySelector('title')) || `Turbo.cr 专辑 ${aid}`;
       const description = meta(doc, 'meta[name="description"]') || nodeText(doc.querySelector('.description,[class*="description"]'));
       const vids = videoItems(doc, url);
       const cover = safeHttps(meta(doc, 'meta[property="og:image"]'), url) || (vids.find(x => x.cover) || {}).cover || '';
+      if (!vids.length) {
+        // Page fetched but no FILES / anchors — still return shell so user sees title
+        return {
+          id: `a:${aid}`, title, cover, url, description,
+          chapters: null, singleChapterId: '_', related: [],
+        };
+      }
       return {
         id: `a:${aid}`, title, cover, url, description,
-        chapters: vids.length ? vids.map(v => ({ id: v.id, title: v.title })) : null,
-        singleChapterId: vids.length ? undefined : '_',
-        related: vids
+        chapters: vids.map(v => ({ id: v.id, title: v.title })),
+        singleChapterId: undefined,
+        related: vids,
       };
     },
 
     async videos(id, episodeId = '_') {
-      const raw = String(id || '');
-      // episodeId is the chapter id from detail(); album chapters use bare video ids.
-      let vid = episodeId && episodeId !== '_' ? String(episodeId) : '';
-      if (!vid) vid = videoId(raw) || raw.replace(/^[av]:/, '');
-      vid = String(vid).replace(/^[av]:/, '').trim();
+      // Prefer chapter episodeId (bare video token from detail chapters).
+      let vid = '';
+      if (episodeId && episodeId !== '_') {
+        const ep = normalizeWorkId(episodeId);
+        vid = ep && ep.kind === 'video' ? ep.id : String(episodeId).replace(/^[avd]:/, '').replace(/^(?:v|d|a)\//, '').trim();
+      }
+      if (!vid) {
+        const work = normalizeWorkId(id);
+        if (work && work.kind === 'video') vid = work.id;
+        else if (work && work.kind === 'album') {
+          // Album id without episode: cannot pick a file
+          throw Park.error('NOT_FOUND', '请选择专辑中的某一集再播放');
+        } else {
+          vid = String(id || '').replace(/^[avd]:/, '').replace(/^(?:v|d|a)\//, '').trim();
+        }
+      }
       if (!/^[A-Za-z0-9_-]{6,80}$/.test(vid)) throw Park.error('NOT_FOUND', '无效的 Turbo.cr 视频编号');
 
       const pageUrl = `${BASE}/v/${vid}`;

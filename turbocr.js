@@ -160,7 +160,7 @@
   }
 
   Park.register({
-    key: 'turbocr', name: 'Turbo.cr', version: '1.4.2', minAppVersion: '0.18.0',
+    key: 'turbocr', name: 'Turbo.cr', version: '1.4.3', minAppVersion: '0.18.0',
     type: 'video', category: 'adult', color: '#2878d0',
     description: 'Turbo.cr 专辑与 /v/ 视频页面；从视频页实际提取 MP4 直链并交给原生播放器。',
     homepage: BASE + '/', domains: ['turbo.cr'],
@@ -169,6 +169,7 @@
     imageHeaders: { Referer: BASE + '/' },
     network: { mode: 'browser', origin: BASE, vpnHint: true },
     media: { mode: 'native', scope: 'session', origin: BASE },
+    imageNetwork: { mode: 'native', origin: BASE, domains: ['static.scdn.st', 'scdn.st'] },
     defaultFeed: 'recent', feeds: [{ key: 'recent', label: '最新专辑' }, { key: 'popular', label: '热门专辑' }],
     searchHint: '搜索专辑名称，或粘贴 turbo.cr/a/...、turbo.cr/v/... 视频链接。',
 
@@ -261,19 +262,59 @@
 
     async videos(id, episodeId = '_') {
       const raw = String(id || '');
-      const vid = episodeId && episodeId !== '_' ? String(episodeId) : (videoId(raw) || raw.replace(/^[av]:/, ''));
+      // episodeId is the chapter id from detail(); album chapters use bare video ids.
+      let vid = episodeId && episodeId !== '_' ? String(episodeId) : '';
+      if (!vid) vid = videoId(raw) || raw.replace(/^[av]:/, '');
+      vid = String(vid).replace(/^[av]:/, '').trim();
       if (!/^[A-Za-z0-9_-]{6,80}$/.test(vid)) throw Park.error('NOT_FOUND', '无效的 Turbo.cr 视频编号');
+
       const pageUrl = `${BASE}/v/${vid}`;
+      const mediaHeaders = { Referer: BASE + '/' };
+
+      // Primary path: /api/sign returns a time-limited CDN URL with token.
+      // Plain #shareFile links (https://dlN.turbocdn.st/<id>.mp4) return HTTP 403
+      // without the signed path+token; the in-page player always uses this API.
+      try {
+        const signUrl = `${BASE}/api/sign?v=${encodeURIComponent(vid)}`;
+        const signBody = await this.http.text(signUrl, {
+          timeout: 20000,
+          headers: {
+            Accept: 'application/json',
+            Referer: pageUrl,
+          },
+        });
+        let data = null;
+        try { data = JSON.parse(signBody); } catch (_) { data = null; }
+        if (data && data.success && data.url) {
+          const mediaUrl = safeHttps(data.url, BASE);
+          if (mediaUrl) {
+            return [{
+              url: mediaUrl,
+              quality: 0,
+              format: 'mp4',
+              label: '原画',
+              preferred: true,
+              headers: mediaHeaders,
+            }];
+          }
+        }
+        // success:false often means the id was deleted or never existed
+        if (data && data.success === false) {
+          throw Park.error('NOT_FOUND', '视频不存在或已被删除');
+        }
+      } catch (e) {
+        if (e && e.code === 'NOT_FOUND') throw e;
+        // fall through to HTML scrape
+      }
+
+      // Fallback: scrape page for any remaining public mp4 (older layouts / mirrors)
       let doc;
       try { doc = await getDoc(this, pageUrl); }
-      catch (_) { throw Park.error('NETWORK', '无法读取 Turbo.cr 视频页面'); }
+      catch (_) { throw Park.error('NETWORK', '无法读取 Turbo.cr 视频页面或签名接口'); }
 
-      // Turbo.cr 当前视频页将真实文件 URL 放在 <span id="shareFile"> 文本中，
-      // 而不是 video/source 标签或 a[href]。CDN 主机可能变化，必须读取页面实际值。
       const candidates = [];
       const directText = nodeText(doc.querySelector('#shareFile'));
       if (directText) candidates.push(directText);
-      // 页面也在复制按钮的 data-c 属性中重复保存该直链。
       for (const n of doc.querySelectorAll('[data-c]')) {
         const value = attr(n, ['data-c']);
         if (value) candidates.push(value);
@@ -283,11 +324,10 @@
         if (/^https:\/\/[^\s"'<>]+\.(?:mp4|m4v|mov)(?:[?#][^\s"'<>]*)?$/i.test(href)) candidates.push(href);
       }
       for (const n of doc.querySelectorAll('video[src], video source[src], source[src], a[download][href]')) {
-        const href = attr(n, ['src','href']);
+        const href = attr(n, ['src', 'href']);
         if (/^https:\/\/[^\s"'<>]+\.(?:mp4|m4v|mov)(?:[?#][^\s"'<>]*)?$/i.test(href)) candidates.push(href);
       }
-      // Some page versions expose the direct URL in OpenGraph or JSON-LD metadata.
-      for (const selector of ['meta[property="og:video"]','meta[property="og:video:url"]','meta[name="twitter:player:stream"]']) {
+      for (const selector of ['meta[property="og:video"]', 'meta[property="og:video:url"]', 'meta[name="twitter:player:stream"]']) {
         const value = meta(doc, selector);
         if (value) candidates.push(value);
       }
@@ -297,9 +337,18 @@
         if (!mediaUrl || seen.has(mediaUrl)) continue;
         seen.add(mediaUrl);
         if (!/\.(?:mp4|m4v|mov)(?:[?#]|$)/i.test(mediaUrl)) continue;
-        return [{ url: mediaUrl, quality: 0, format: 'mp4', label: '原画', preferred: true, headers: { Referer: BASE + '/' } }];
+        // Prefer tokenized CDN paths if any were scraped
+        if (/[?&]token=/.test(mediaUrl) || /\/turbo\/data\//.test(mediaUrl)) {
+          return [{ url: mediaUrl, quality: 0, format: 'mp4', label: '原画', preferred: true, headers: mediaHeaders }];
+        }
       }
-      throw Park.error('UNSUPPORTED', '视频页面未找到 #shareFile 或其他公开 MP4 直链');
+      // Last resort: return unsigned link (may 403 on some CDNs)
+      for (const candidate of candidates) {
+        const mediaUrl = safeHttps(candidate, pageUrl);
+        if (!mediaUrl || !/\.(?:mp4|m4v|mov)(?:[?#]|$)/i.test(mediaUrl)) continue;
+        return [{ url: mediaUrl, quality: 0, format: 'mp4', label: '原画', preferred: true, headers: mediaHeaders }];
+      }
+      throw Park.error('NOT_FOUND', '无法获取可播放地址（签名失败且页面无直链）');
     }
   });
 })();

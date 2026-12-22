@@ -107,12 +107,12 @@
   }
 
   Park.register({
-    key: 'turbocr', name: 'Turbo.cr', version: '1.4.0', minAppVersion: '0.18.0',
+    key: 'turbocr', name: 'Turbo.cr', version: '1.4.1', minAppVersion: '0.18.0',
     type: 'video', category: 'adult', color: '#2878d0',
     description: 'Turbo.cr 专辑与 /v/ 视频页面；从视频页实际提取 MP4 直链并交给原生播放器。',
     homepage: BASE + '/', domains: ['turbo.cr'],
-    linkPatterns: ['turbo\\.cr/a/([A-Za-z0-9_-]+)', 'turbo\\.cr/(?:v|d|video|embed)/([A-Za-z0-9_-]+)'],
-    idPattern: '^(?:(?:a|v):)?[A-Za-z0-9_-]{6,80}$',
+    linkPatterns: ['turbo\\.cr/((?:a|v|d|video|embed)/[A-Za-z0-9_-]+)'],
+    idPattern: '^(?:(?:a|v):|(?:a|v)/)?[A-Za-z0-9_-]{6,80}$',
     imageHeaders: { Referer: BASE + '/' },
     network: { mode: 'browser', origin: BASE, vpnHint: true },
     media: { mode: 'native', scope: 'session', origin: BASE },
@@ -123,6 +123,8 @@
       const s = String(input || '').trim();
       const a = albumId(s); if (a) return `a:${a}`;
       const v = videoId(s); if (v) return `v:${v}`;
+      // A share-link matcher captures the route together with its ID (for example v/abc).
+      // Keep the route type; a bare ID is ambiguous and remains an album only for manual entry.
       if (/^[A-Za-z0-9_-]{6,80}$/.test(s)) return `a:${s}`;
       return null;
     },

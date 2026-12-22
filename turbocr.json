@@ -1,11 +1,7 @@
 {
   "key": "turbocr",
   "name": "Turbo.cr",
-  "version": "1.3.0",
-  "minAppVersion": "0.18.0",
-  "type": "video",
-  "category": "adult",
-  "homepage": "https://turbo.cr/",
-  "description": "Turbo.cr 专辑与视频浏览、搜索、详情和原生 MP4 直链播放。",
-  "script": "turbocr.js"
+  "version": "1.4.0",
+  "entry": "turbocr.js",
+  "type": "video"
 }

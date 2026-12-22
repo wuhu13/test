@@ -82,6 +82,21 @@
     }
     return out;
   }
+  function relatedVideoItems(doc, pageUrl, currentId) {
+    const out = [], seen = new Set([currentId]);
+    for (const a of doc.querySelectorAll('a.related[href*="/v/"], a[href*="/v/"][class*="related"]')) {
+      const href = safeHttps(attr(a, ['href']), pageUrl);
+      const vid = videoId(href);
+      if (!vid || seen.has(vid)) continue;
+      const titleNode = a.querySelector('.truncate, [class*="truncate"], [class*="title"]');
+      const title = nodeText(titleNode) || nodeText(a) || `视频 ${vid}`;
+      const cover = imageUrl(a, pageUrl);
+      seen.add(vid);
+      out.push({ id: vid, title, cover, url: `${BASE}/v/${vid}` });
+    }
+    return out;
+  }
+
   async function getDoc(ctx, url) {
     const html = await ctx.http.text(url, { timeout: 25000, headers: { Accept: 'text/html,application/xhtml+xml' } });
     return Park.html.parse(html);
@@ -92,15 +107,15 @@
   }
 
   Park.register({
-    key: 'turbocr', name: 'Turbo.cr', version: '1.3.0', minAppVersion: '0.18.0',
+    key: 'turbocr', name: 'Turbo.cr', version: '1.4.0', minAppVersion: '0.18.0',
     type: 'video', category: 'adult', color: '#2878d0',
     description: 'Turbo.cr 专辑与 /v/ 视频页面；从视频页实际提取 MP4 直链并交给原生播放器。',
     homepage: BASE + '/', domains: ['turbo.cr'],
     linkPatterns: ['turbo\\.cr/a/([A-Za-z0-9_-]+)', 'turbo\\.cr/(?:v|d|video|embed)/([A-Za-z0-9_-]+)'],
     idPattern: '^(?:(?:a|v):)?[A-Za-z0-9_-]{6,80}$',
     imageHeaders: { Referer: BASE + '/' },
-    network: { mode: 'native' },
-    media: { mode: 'native', origin: BASE },
+    network: { mode: 'browser', origin: BASE, vpnHint: true },
+    media: { mode: 'native', scope: 'session', origin: BASE },
     defaultFeed: 'recent', feeds: [{ key: 'recent', label: '最新专辑' }, { key: 'popular', label: '热门专辑' }],
     searchHint: '搜索专辑名称，或粘贴 turbo.cr/a/...、turbo.cr/v/... 视频链接。',
 
@@ -152,7 +167,26 @@
         const metaText = nodeText(doc.querySelector('.metarow'));
         const dims = metaText.match(/(\d{2,5})\s*[×x]\s*(\d{2,5})/i);
         const coverAspect = dims ? Number(dims[1]) / Number(dims[2]) : 16/9;
-        return { id: `v:${vid}`, title, cover, coverAspect, url, description: desc, chapters: null, singleChapterId: '_' };
+        // Turbo.cr 的视频页包含“More from this album”列表；将当前视频和相关视频
+        // 一并作为章节提供，用户可在 HentaiPark 中切换，不再锁定单个视频。
+        let related = relatedVideoItems(doc, url, vid);
+        // 若页面指向所属专辑，优先读取专辑完整列表；否则退回视频页可见的相关视频。
+        const albumAnchor = doc.querySelector('a[href*="/a/"]');
+        const parentAlbumId = albumAnchor ? albumId(attr(albumAnchor, ['href'])) : '';
+        if (parentAlbumId) {
+          try {
+            const albumUrl = `${BASE}/a/${parentAlbumId}`;
+            const albumDoc = await getDoc(this, albumUrl);
+            const albumVideos = videoItems(albumDoc, albumUrl);
+            if (albumVideos.length) related = albumVideos.filter(item => item.id !== vid);
+          } catch (_) { /* 专辑页不可用时保留当前页可见的相关视频。 */ }
+        }
+        const chapters = [{ id: vid, title }, ...related.map(item => ({ id: item.id, title: item.title }))];
+        return { id: `v:${vid}`, title, cover, coverAspect, url, description,
+          chapters: chapters.length > 1 ? chapters : null,
+          singleChapterId: chapters.length > 1 ? undefined : '_',
+          related, albumId: parentAlbumId ? `a:${parentAlbumId}` : undefined };
+
       }
       const aid = raw.replace(/^a:/, '');
       if (!/^[A-Za-z0-9_-]{6,80}$/.test(aid)) throw Park.error('NOT_FOUND', '无效的 Turbo.cr 专辑编号');
@@ -165,7 +199,8 @@
       return {
         id: `a:${aid}`, title, cover, url, description,
         chapters: vids.length ? vids.map(v => ({ id: v.id, title: v.title })) : null,
-        singleChapterId: vids.length ? undefined : '_'
+        singleChapterId: vids.length ? undefined : '_',
+        related: vids
       };
     },
 
@@ -207,7 +242,7 @@
         if (!mediaUrl || seen.has(mediaUrl)) continue;
         seen.add(mediaUrl);
         if (!/\.(?:mp4|m4v|mov)(?:[?#]|$)/i.test(mediaUrl)) continue;
-        return [{ url: mediaUrl, quality: 0, format: 'mp4', label: '原画', preferred: true, headers: { Referer: pageUrl } }];
+        return [{ url: mediaUrl, quality: 0, format: 'mp4', label: '原画', preferred: true, headers: { Referer: BASE + '/' } }];
       }
       throw Park.error('UNSUPPORTED', '视频页面未找到 #shareFile 或其他公开 MP4 直链');
     }

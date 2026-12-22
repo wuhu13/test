@@ -1,0 +1,12 @@
+{
+  "key": "airav",
+  "name": "AirAV",
+  "version": "0.1.0",
+  "minAppVersion": "0.9.2",
+  "apiVersion": 2,
+  "type": "video",
+  "description": "AirAV 视频列表、专题与搜索；详情在原站打开播放。",
+  "script": "airav.js",
+  "sha256": "5bf4d59b0879b8579da0f14b6af1dd0e57ff6077d08ac5cd9e33ad439d5ce4e1",
+  "installation": "在 HentaiPark 中选择从文件/本地脚本安装；此 JSON 是随包元数据，不是远程仓库索引。"
+}

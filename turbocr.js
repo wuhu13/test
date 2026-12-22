@@ -66,8 +66,61 @@
     const title = nodeText(root.querySelector('h1,h2,h3,h4,.title,[class*="title"]')) || nodeText(a) || `专辑 ${aid}`;
     return { id: `a:${aid}`, title, cover: imageUrl(root, pageUrl), url: `${BASE}/a/${aid}` };
   }
+  function parseFilesFromScripts(doc) {
+    // Album pages embed the full file list as: const FILES = [ { id, name, size, views, thumb, dur }, ... ]
+    // Client JS renders the grid from this array, so static HTML has no <a href="/d/..."> anchors.
+    const out = [];
+    for (const sc of doc.querySelectorAll('script:not([src])')) {
+      const text = sc.textContent || '';
+      const marker = text.indexOf('const FILES');
+      if (marker < 0 && text.indexOf('FILES =') < 0) continue;
+      const start = text.indexOf('[', marker >= 0 ? marker : text.indexOf('FILES'));
+      if (start < 0) continue;
+      let depth = 0, end = -1;
+      for (let i = start; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '[') depth++;
+        else if (ch === ']') {
+          depth--;
+          if (depth === 0) { end = i; break; }
+        }
+      }
+      if (end < 0) continue;
+      const jsonText = text.slice(start, end + 1)
+        .replace(/([{,]\s*)(\w+)\s*:/g, '$1"$2":')  // unquoted keys -> quoted
+        .replace(/,\s*([}\]])/g, '$1');             // trailing commas
+      try {
+        const arr = JSON.parse(jsonText);
+        if (Array.isArray(arr) && arr.length) {
+          for (const f of arr) {
+            if (f && f.id) out.push(f);
+          }
+          if (out.length) return out;
+        }
+      } catch (_) { /* fall through to DOM scrape */ }
+    }
+    return out;
+  }
+
   function videoItems(doc, pageUrl) {
     const out = [], seen = new Set();
+
+    // Prefer embedded FILES array (complete album list, works without JS rendering).
+    const files = parseFilesFromScripts(doc);
+    if (files.length) {
+      for (const f of files) {
+        const vid = String(f.id || '').trim();
+        if (!vid || seen.has(vid) || !/^[A-Za-z0-9_-]{6,80}$/.test(vid)) continue;
+        seen.add(vid);
+        const name = String(f.name || '').trim();
+        const title = name || `视频 ${vid}`;
+        const cover = safeHttps(f.thumb, pageUrl) || '';
+        out.push({ id: vid, title, cover, url: `${BASE}/v/${vid}`, duration: f.dur || 0, size: f.size || 0, views: f.views || 0 });
+      }
+      return out;
+    }
+
+    // Fallback: DOM anchors / data attributes (related lists, older page versions).
     const candidates = [...doc.querySelectorAll('a[href*="/d/"],a[href*="/v/"],a[href*="/video/"],a[href*="/embed/"],[data-video-id],[data-id]')];
     for (const el of candidates) {
       const raw = attr(el, ['data-video-id', 'data-id']) || attr(el, ['href']);
@@ -107,7 +160,7 @@
   }
 
   Park.register({
-    key: 'turbocr', name: 'Turbo.cr', version: '1.4.1', minAppVersion: '0.18.0',
+    key: 'turbocr', name: 'Turbo.cr', version: '1.4.2', minAppVersion: '0.18.0',
     type: 'video', category: 'adult', color: '#2878d0',
     description: 'Turbo.cr 专辑与 /v/ 视频页面；从视频页实际提取 MP4 直链并交给原生播放器。',
     homepage: BASE + '/', domains: ['turbo.cr'],

@@ -1,194 +1,215 @@
 (function () {
   'use strict';
-
   const BASE = 'https://turbo.cr';
-  const ALBUM_RE = /(?:^|\/)a\/([A-Za-z0-9_-]{6,80})(?:[/?#]|$)/i;
-  const VIDEO_RE = /(?:^|\/)\/(?:v|video|embed)\/([A-Za-z0-9_-]{6,80})(?:[/?#]|$)/i;
+  const ID = '[A-Za-z0-9_-]{6,80}';
+  const ALBUM_RE = new RegExp('(?:^|/)a/(' + ID + ')(?:[/?#]|$)', 'i');
+  const VIDEO_PATH_RE = new RegExp('(?:^|/)(?:v|d|video|embed)/(' + ID + ')(?:[/?#]|$)', 'i');
 
-  function abs(value, base = BASE) {
+  function safeHttps(value, base) {
     if (!value) return '';
     try {
-      const u = new URL(value, base);
-      if (u.protocol !== 'https:' || !/(^|\.)turbo\.cr$/i.test(u.hostname)) return '';
+      const u = new URL(String(value).trim(), base || BASE);
+      if (u.protocol !== 'https:' || u.username || u.password || u.port) return '';
+      const h = u.hostname.toLowerCase();
+      if (h === 'localhost' || h.endsWith('.local') || /^\d+(?:\.\d+){3}$/.test(h) || h.includes(':')) return '';
       return u.href;
     } catch (_) { return ''; }
   }
-  function text(node) { return node ? Park.html.text(node).trim() : ''; }
-  function attr(node, names) {
-    for (const n of names) {
-      const v = node && node.getAttribute && node.getAttribute(n);
-      if (v) return v;
+  function nodeText(n) { return n ? Park.html.text(n).replace(/\s+/g, ' ').trim() : ''; }
+  function attr(n, names) {
+    if (!n || !n.getAttribute) return '';
+    for (const k of names) { const v = n.getAttribute(k); if (v && v.trim()) return v.trim(); }
+    return '';
+  }
+  function meta(doc, selector) {
+    const n = doc.querySelector(selector);
+    return n ? (n.getAttribute('content') || '').trim() : '';
+  }
+  function albumId(value) { const m = String(value || '').match(ALBUM_RE); return m ? m[1] : ''; }
+  function videoId(value) {
+    const s = String(value || '');
+    const m = s.match(VIDEO_PATH_RE);
+    if (m) return m[1];
+    const q = s.match(/[?&](?:v|id|video)=([A-Za-z0-9_-]{6,80})(?:&|$)/i);
+    return q ? q[1] : '';
+  }
+  function imageUrl(root, pageUrl) {
+    if (!root) return '';
+    const img = root.matches && root.matches('img') ? root : root.querySelector('img');
+    if (img) {
+      const raw = attr(img, ['data-src', 'data-lazy-src', 'data-original', 'data-url', 'src']) ||
+        (attr(img, ['srcset', 'data-srcset']).split(',')[0] || '').trim().split(/\s+/)[0];
+      const u = safeHttps(raw, pageUrl);
+      if (u) return u;
+    }
+    const media = root.querySelector('video[poster], [style*="background-image"]');
+    if (media) {
+      const raw = attr(media, ['poster']) || (attr(media, ['style']).match(/url\(['"]?([^'")]+)['"]?\)/i) || [])[1];
+      return safeHttps(raw, pageUrl);
     }
     return '';
   }
-  function imageOf(root, base) {
-    const img = root && root.querySelector('img');
-    if (!img) return '';
-    return abs(attr(img, ['data-src', 'data-lazy-src', 'data-original', 'src']), base);
+  function cardRoot(a) {
+    let n = a;
+    for (let i = 0; i < 7 && n && n.parentElement; i++) {
+      const p = n.parentElement;
+      if (p.querySelector('img,video[poster]') && p.querySelectorAll('a[href*="/a/"],a[href*="/d/"],a[href*="/v/"]').length <= 2) n = p;
+      else break;
+    }
+    return n;
   }
-  function albumIdFrom(value) {
-    const m = String(value || '').match(ALBUM_RE);
-    return m ? m[1] : '';
+  function albumItem(a, pageUrl) {
+    const href = safeHttps(attr(a, ['href']), pageUrl);
+    const aid = albumId(href);
+    if (!aid) return null;
+    const root = cardRoot(a);
+    const title = nodeText(root.querySelector('h1,h2,h3,h4,.title,[class*="title"]')) || nodeText(a) || `专辑 ${aid}`;
+    return { id: `a:${aid}`, title, cover: imageUrl(root, pageUrl), url: `${BASE}/a/${aid}` };
   }
-  function videoIdFrom(value) {
-    const s = String(value || '');
-    const m = s.match(/(?:^|\/)(?:v|video|embed)\/([A-Za-z0-9_-]{6,80})(?:[/?#]|$)/i);
-    if (m) return m[1];
-    const q = s.match(/[?&](?:v|id)=([A-Za-z0-9_-]{6,80})/i);
-    return q ? q[1] : '';
-  }
-  function albumCard(el, pageUrl) {
-    const a = el.matches && el.matches('a[href]') ? el : el.querySelector('a[href]');
-    const href = abs(a && a.getAttribute('href'), pageUrl);
-    const id = albumIdFrom(href);
-    if (!id) return null;
-    const title = text(el.querySelector('h1,h2,h3,h4,.title,[class*=title]')) || text(a) || `Album ${id}`;
-    return { id: `a:${id}`, title, cover: imageOf(el, pageUrl), url: href, subtitle: text(el.querySelector('.meta,.subtitle,[class*=meta]')) };
-  }
-  function videoCards(doc, pageUrl) {
-    const out = [];
-    const seen = new Set();
-    for (const a of doc.querySelectorAll('a[href]')) {
-      const href = abs(a.getAttribute('href'), pageUrl);
-      const id = videoIdFrom(href);
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      const root = a.closest('article,li,.video,.video-card,[class*=video]') || a;
-      const title = text(root.querySelector('h1,h2,h3,h4,.title,[class*=name]')) || text(a) || id;
-      out.push({ id, title, cover: imageOf(root, pageUrl), url: href || `${BASE}/embed/${id}` });
+  function videoItems(doc, pageUrl) {
+    const out = [], seen = new Set();
+    const candidates = [...doc.querySelectorAll('a[href*="/d/"],a[href*="/v/"],a[href*="/video/"],a[href*="/embed/"],[data-video-id],[data-id]')];
+    for (const el of candidates) {
+      const raw = attr(el, ['data-video-id', 'data-id']) || attr(el, ['href']);
+      const vid = videoId(raw);
+      if (!vid || seen.has(vid)) continue;
+      const root = cardRoot(el);
+      const title = nodeText(root.querySelector('h1,h2,h3,h4,.title,[class*="title"],.filename')) ||
+        attr(el, ['title', 'aria-label']) || nodeText(el) || `视频 ${vid}`;
+      const cover = imageUrl(root, pageUrl);
+      seen.add(vid);
+      out.push({ id: vid, title, cover, url: `${BASE}/v/${vid}` });
     }
     return out;
   }
   async function getDoc(ctx, url) {
-    const html = await ctx.http.text(url, { timeout: 20000 });
+    const html = await ctx.http.text(url, { timeout: 25000, headers: { Accept: 'text/html,application/xhtml+xml' } });
     return Park.html.parse(html);
   }
-  function pageResult(items, page, totalPages) {
-    const total = Number.isFinite(totalPages) && totalPages > 0 ? totalPages : 0;
-    return { items, page, totalPages: total || undefined, hasNext: total ? page < total : items.length >= 15 };
+  function page(items, p, doc) {
+    const hasNext = !!(doc && doc.querySelector('a[rel="next"], .pagination a.next, a.next, button[aria-label*="Next"]')) || items.length >= 12;
+    return { items, page: p, hasNext };
   }
 
   Park.register({
-    key: 'turbocr',
-    name: 'Turbo.cr',
-    version: '1.0.0',
-    minAppVersion: '0.18.0',
-    type: 'video',
-    category: 'adult',
-    color: '#2878d0',
-    description: 'Turbo.cr 视频托管：公开专辑浏览、专辑搜索、视频详情及原生 MP4 播放。',
-    homepage: BASE,
-    domains: ['turbo.cr'],
-    linkPatterns: ['turbo\\.cr/a/([A-Za-z0-9_-]+)', 'turbo\\.cr/(?:v|video|embed)/([A-Za-z0-9_-]+)'],
+    key: 'turbocr', name: 'Turbo.cr', version: '1.3.0', minAppVersion: '0.18.0',
+    type: 'video', category: 'adult', color: '#2878d0',
+    description: 'Turbo.cr 专辑与 /v/ 视频页面；从视频页实际提取 MP4 直链并交给原生播放器。',
+    homepage: BASE + '/', domains: ['turbo.cr'],
+    linkPatterns: ['turbo\\.cr/a/([A-Za-z0-9_-]+)', 'turbo\\.cr/(?:v|d|video|embed)/([A-Za-z0-9_-]+)'],
     idPattern: '^(?:(?:a|v):)?[A-Za-z0-9_-]{6,80}$',
     imageHeaders: { Referer: BASE + '/' },
     network: { mode: 'native' },
     media: { mode: 'native', origin: BASE },
-    defaultFeed: 'recent',
-    feeds: [
-      { key: 'recent', label: '最新专辑' },
-      { key: 'popular', label: '热门专辑' }
-    ],
-    searchHint: '搜索公开专辑名称；也可粘贴 turbo.cr/a/... 专辑链接或视频 ID。',
+    defaultFeed: 'recent', feeds: [{ key: 'recent', label: '最新专辑' }, { key: 'popular', label: '热门专辑' }],
+    searchHint: '搜索专辑名称，或粘贴 turbo.cr/a/...、turbo.cr/v/... 视频链接。',
 
     resolveLink(input) {
       const s = String(input || '').trim();
-      const aid = albumIdFrom(s);
-      if (aid) return `a:${aid}`;
-      const vid = videoIdFrom(s);
-      if (vid) return `v:${vid}`;
-      if (/^[A-Za-z0-9_-]{6,80}$/.test(s)) return s;
+      const a = albumId(s); if (a) return `a:${a}`;
+      const v = videoId(s); if (v) return `v:${v}`;
+      if (/^[A-Za-z0-9_-]{6,80}$/.test(s)) return `a:${s}`;
       return null;
     },
 
-    async feed(key, { page = 1 } = {}) {
-      const p = Math.max(1, Number(page) || 1);
-      const url = `${BASE}/library?page=${p}${key === 'popular' ? '&view=popular' : ''}`;
+    async feed(key, { page: pageNo = 1 } = {}) {
+      const p = Math.max(1, Number(pageNo) || 1);
+      const url = `${BASE}/library?page=${p}${key === 'popular' ? '&sort=popular' : '&sort=recent'}`;
       const doc = await getDoc(this, url);
-      const items = [];
-      const seen = new Set();
+      const items = [], seen = new Set();
       for (const a of doc.querySelectorAll('a[href*="/a/"]')) {
-        const card = albumCard(a, url);
-        if (!card || seen.has(card.id)) continue;
-        seen.add(card.id);
-        items.push({ id: card.id, title: card.title, cover: card.cover, url: card.url, subtitle: card.subtitle });
+        const item = albumItem(a, url);
+        if (item && !seen.has(item.id)) { seen.add(item.id); items.push(item); }
       }
-      const bodyText = text(doc.body);
-      const totalMatch = bodyText.match(/Page\s+\d+\s+of\s+(\d+)/i);
-      const totalPages = totalMatch ? Number(totalMatch[1]) : 0;
-      return pageResult(items, p, totalPages);
+      return page(items, p, doc);
     },
 
-    async search({ keyword, page = 1 } = {}) {
+    async search({ keyword, page: pageNo = 1 } = {}) {
       const q = String(keyword || '').trim();
       if (!q) return { items: [], page: 1, hasNext: false };
-      const p = Math.max(1, Number(page) || 1);
+      const p = Math.max(1, Number(pageNo) || 1);
       const url = `${BASE}/library?q=${encodeURIComponent(q)}&page=${p}`;
       const doc = await getDoc(this, url);
-      const items = [];
-      const seen = new Set();
+      const items = [], seen = new Set();
       for (const a of doc.querySelectorAll('a[href*="/a/"]')) {
-        const card = albumCard(a, url);
-        if (!card || seen.has(card.id)) continue;
-        seen.add(card.id);
-        items.push({ id: card.id, title: card.title, cover: card.cover, url: card.url, subtitle: card.subtitle });
+        const item = albumItem(a, url);
+        if (item && !seen.has(item.id)) { seen.add(item.id); items.push(item); }
       }
-      return pageResult(items, p, 0);
+      return page(items, p, doc);
     },
 
     async detail(id) {
-      const inputId = String(id || '');
-      const isVideo = inputId.startsWith('v:');
-      const raw = inputId.replace(/^(?:a|v):/, '');
+      const raw = String(id || '');
+      const isVideo = raw.startsWith('v:') || (!raw.startsWith('a:') && !!videoId(raw));
       if (isVideo) {
-        const videoId = videoIdFrom(raw) || raw;
-        return {
-          id: videoId, title: videoId, cover: '', url: `${BASE}/embed/${videoId}`,
-          description: 'Turbo.cr 视频', chapters: null, singleChapterId: '_'
-        };
+        const vid = videoId(raw) || raw.replace(/^v:/, '');
+        const url = `${BASE}/v/${vid}`;
+        const doc = await getDoc(this, url);
+        const title = nodeText(doc.querySelector('h1')) || meta(doc, 'meta[property="og:title"]') || nodeText(doc.querySelector('title')) || `Turbo.cr 视频 ${vid}`;
+        const posterNode = doc.querySelector('video[poster], .video-player video[poster], img[class*="poster"]');
+        const cover = safeHttps(meta(doc, 'meta[property="og:image"]') || meta(doc, 'meta[name="twitter:image"]') || attr(posterNode, ['poster','src']), url);
+        const desc = meta(doc, 'meta[name="description"]') || nodeText(doc.querySelector('.description,[class*="description"]'));
+        const metaText = nodeText(doc.querySelector('.metarow'));
+        const dims = metaText.match(/(\d{2,5})\s*[×x]\s*(\d{2,5})/i);
+        const coverAspect = dims ? Number(dims[1]) / Number(dims[2]) : 16/9;
+        return { id: `v:${vid}`, title, cover, coverAspect, url, description: desc, chapters: null, singleChapterId: '_' };
       }
-      const albumId = raw;
-      const url = `${BASE}/a/${albumId}`;
+      const aid = raw.replace(/^a:/, '');
+      if (!/^[A-Za-z0-9_-]{6,80}$/.test(aid)) throw Park.error('NOT_FOUND', '无效的 Turbo.cr 专辑编号');
+      const url = `${BASE}/a/${aid}`;
       const doc = await getDoc(this, url);
-      const title = text(doc.querySelector('h1')) || text(doc.querySelector('h2')) || `Turbo.cr 专辑 ${albumId}`;
-      const desc = text(doc.querySelector('meta[name="description"]')) || text(doc.querySelector('.description,[class*=description]'));
-      const videos = videoCards(doc, url);
-      const chapters = videos.map(v => ({ id: v.id, title: v.title }));
-      const firstCover = videos.find(v => v.cover && v.cover.startsWith('https://'));
+      const title = nodeText(doc.querySelector('h1')) || meta(doc, 'meta[property="og:title"]') || nodeText(doc.querySelector('title')) || `Turbo.cr 专辑 ${aid}`;
+      const description = meta(doc, 'meta[name="description"]') || nodeText(doc.querySelector('.description,[class*="description"]'));
+      const vids = videoItems(doc, url);
+      const cover = safeHttps(meta(doc, 'meta[property="og:image"]'), url) || (vids.find(x => x.cover) || {}).cover || '';
       return {
-        id: `a:${albumId}`, title, cover: firstCover ? firstCover.cover : '', url,
-        description: desc || text(doc.querySelector('main')),
-        chapters: chapters.length ? chapters : null,
-        singleChapterId: chapters.length ? undefined : '_',
-        related: []
+        id: `a:${aid}`, title, cover, url, description,
+        chapters: vids.length ? vids.map(v => ({ id: v.id, title: v.title })) : null,
+        singleChapterId: vids.length ? undefined : '_'
       };
     },
 
     async videos(id, episodeId = '_') {
-      const rawId = String(id || '').replace(/^a:/, '');
-      const videoId = episodeId && episodeId !== '_' ? String(episodeId) : (videoIdFrom(rawId) || rawId);
-      if (!/^[A-Za-z0-9_-]{6,80}$/.test(videoId)) throw Park.error('NOT_FOUND', '无效的 Turbo.cr 视频编号');
-      const referer = `${BASE}/embed/${videoId}`;
-      const data = await this.http.json(`${BASE}/api/sign?v=${encodeURIComponent(videoId)}`, {
-        timeout: 15000,
-        headers: { Accept: 'application/json', Referer: referer, Origin: BASE }
-      });
-      const mediaUrl = abs(data && data.url, BASE);
-      if (!mediaUrl) throw Park.error('NO_VIDEO', 'Turbo.cr 未返回有效的视频直链');
-      return [{
-        quality: 0,
-        label: '原画',
-        url: mediaUrl,
-        preferred: true,
-        headers: { Referer: referer }
-      }];
-    },
-
-    async webVideo(id, episodeId = '_') {
-      const raw = String(id || '').replace(/^a:/, '');
-      const vid = episodeId && episodeId !== '_' ? String(episodeId) : (videoIdFrom(raw) || raw);
+      const raw = String(id || '');
+      const vid = episodeId && episodeId !== '_' ? String(episodeId) : (videoId(raw) || raw.replace(/^[av]:/, ''));
       if (!/^[A-Za-z0-9_-]{6,80}$/.test(vid)) throw Park.error('NOT_FOUND', '无效的 Turbo.cr 视频编号');
-      return { url: `${BASE}/embed/${vid}`, navigationDomains: ['turbo.cr'], frameDomains: ['turbo.cr'] };
+      const pageUrl = `${BASE}/v/${vid}`;
+      let doc;
+      try { doc = await getDoc(this, pageUrl); }
+      catch (_) { throw Park.error('NETWORK', '无法读取 Turbo.cr 视频页面'); }
+
+      // Turbo.cr 当前视频页将真实文件 URL 放在 <span id="shareFile"> 文本中，
+      // 而不是 video/source 标签或 a[href]。CDN 主机可能变化，必须读取页面实际值。
+      const candidates = [];
+      const directText = nodeText(doc.querySelector('#shareFile'));
+      if (directText) candidates.push(directText);
+      // 页面也在复制按钮的 data-c 属性中重复保存该直链。
+      for (const n of doc.querySelectorAll('[data-c]')) {
+        const value = attr(n, ['data-c']);
+        if (value) candidates.push(value);
+      }
+      for (const a of doc.querySelectorAll('a[href]')) {
+        const href = attr(a, ['href']);
+        if (/^https:\/\/[^\s"'<>]+\.(?:mp4|m4v|mov)(?:[?#][^\s"'<>]*)?$/i.test(href)) candidates.push(href);
+      }
+      for (const n of doc.querySelectorAll('video[src], video source[src], source[src], a[download][href]')) {
+        const href = attr(n, ['src','href']);
+        if (/^https:\/\/[^\s"'<>]+\.(?:mp4|m4v|mov)(?:[?#][^\s"'<>]*)?$/i.test(href)) candidates.push(href);
+      }
+      // Some page versions expose the direct URL in OpenGraph or JSON-LD metadata.
+      for (const selector of ['meta[property="og:video"]','meta[property="og:video:url"]','meta[name="twitter:player:stream"]']) {
+        const value = meta(doc, selector);
+        if (value) candidates.push(value);
+      }
+      const seen = new Set();
+      for (const candidate of candidates) {
+        const mediaUrl = safeHttps(candidate, pageUrl);
+        if (!mediaUrl || seen.has(mediaUrl)) continue;
+        seen.add(mediaUrl);
+        if (!/\.(?:mp4|m4v|mov)(?:[?#]|$)/i.test(mediaUrl)) continue;
+        return [{ url: mediaUrl, quality: 0, format: 'mp4', label: '原画', preferred: true, headers: { Referer: pageUrl } }];
+      }
+      throw Park.error('UNSUPPORTED', '视频页面未找到 #shareFile 或其他公开 MP4 直链');
     }
   });
 })();

@@ -29,9 +29,9 @@
       return headers.get(name) || headers.get(want) || '';
     }
     for (const k of Object.keys(headers)) {
-      if (k.toLowerCase() === want) {
+      if (String(k).toLowerCase() === want) {
         const v = headers[k];
-        return Array.isArray(v) ? (v[0] || '') : String(v || '');
+        return Array.isArray(v) ? String(v[0] || '') : String(v || '');
       }
     }
     return '';
@@ -52,50 +52,55 @@
   }
 
   function itemFromClip(clip) {
-    const id = String(clip.id || '').trim();
+    const id = String(clip && clip.id || '').trim();
     if (!id) return null;
     const author = clip.author ? '@' + String(clip.author).replace(/^@/, '') : '';
     const caption = String(clip.caption || '').trim();
-    const title = caption || author || `TwiClip ${id.slice(0, 12)}`;
-    const cover = safeHttps(`${BASE}/media/cover/${encodeURIComponent(id)}`, BASE);
+    const title = caption || author || ('TwiClip ' + id.slice(0, 12));
+    const cover = safeHttps(BASE + '/media/cover/' + encodeURIComponent(id), BASE);
     const duration = Number(clip.duration_seconds) > 0 ? Math.round(Number(clip.duration_seconds)) : undefined;
     return {
-      id,
-      title,
-      cover,
-      url: `${BASE}/?clip=${encodeURIComponent(id)}`,
-      duration,
+      id: id,
+      title: title,
+      cover: cover,
+      url: BASE + '/?clip=' + encodeURIComponent(id),
+      duration: duration,
       subtitle: author || undefined,
     };
   }
 
   async function fetchClips(ctx, params) {
     const q = new URLSearchParams();
-    for (const [k, v] of Object.entries(params)) {
-      if (v === undefined || v === null || v === '') continue;
+    Object.keys(params).forEach(function (k) {
+      const v = params[k];
+      if (v === undefined || v === null || v === '') return;
       q.set(k, String(v));
-    }
-    const url = `${BASE}/api/clips?${q.toString()}`;
-    const text = await ctx.http.text(url, {
-      timeout: 25000,
-      headers: {
-        Accept: 'application/json',
-        Referer: BASE + '/',
-      },
     });
+    const url = BASE + '/api/clips?' + q.toString();
+    let text;
+    try {
+      text = await ctx.http.text(url, {
+        timeout: 30000,
+        headers: {
+          Accept: 'application/json',
+          Referer: BASE + '/',
+        },
+      });
+    } catch (e) {
+      throw Park.error('NETWORK', '无法连接 TwiClip，请检查网络或代理');
+    }
     let data;
     try { data = JSON.parse(text); } catch (_) {
       throw Park.error('PARSE', 'TwiClip 列表解析失败');
     }
     const items = Array.isArray(data.items) ? data.items : [];
     const total = Number(data.total);
-    return { items, total: Number.isFinite(total) ? total : null };
+    return { items: items, total: Number.isFinite(total) ? total : null };
   }
 
-  // /media/video/{id} → 302 → https://video.twimg.com/...mp4
-  // Native player often fails on the intermediate host; resolve Location first.
   async function resolvePlayUrl(ctx, vid) {
-    const proxy = `${BASE}/media/video/${encodeURIComponent(vid)}`;
+    const proxy = BASE + '/media/video/' + encodeURIComponent(vid);
+    // Prefer Location without following (native only). Browser mode may ignore the flag.
     try {
       const res = await ctx.http.request({
         url: proxy,
@@ -115,11 +120,9 @@
         const finalUrl = safeHttps(loc, BASE);
         if (finalUrl) return finalUrl;
       }
-      // Some edges may return 200 on the proxy itself
       if (status === 200 || status === 206) return proxy;
-    } catch (_) { /* fall through */ }
+    } catch (_) {}
 
-    // followRedirects true path: if runtime exposes final url after hop
     try {
       const res2 = await ctx.http.request({
         url: proxy,
@@ -135,10 +138,10 @@
       });
       if (res2 && res2.url) {
         const u = safeHttps(res2.url, BASE);
-        if (u && /video\.twimg\.com|\.mp4/i.test(u)) return u;
+        if (u && (/video\.twimg\.com/i.test(u) || /\.mp4(?:$|\?)/i.test(u))) return u;
       }
       if (res2 && (res2.status === 200 || res2.status === 206)) return proxy;
-    } catch (_) { /* fall through */ }
+    } catch (_) {}
 
     return proxy;
   }
@@ -146,12 +149,12 @@
   Park.register({
     key: 'twiclip',
     name: 'TwiClip',
-    version: '1.0.1',
-    minAppVersion: '0.18.0',
+    version: '1.0.2',
+    minAppVersion: '0.13.6',
     type: 'video',
     category: 'shortvideo',
     color: '#e11d48',
-    description: 'TwiClip：X/Twitter 热门短视频榜单（日榜 / 7 天 / 30 天等），竖屏连续流播放。',
+    description: 'TwiClip：X/Twitter 热门短视频榜单，竖屏连续播放',
     homepage: BASE + '/',
     domains: ['twiclip.app'],
     linkPatterns: [
@@ -160,69 +163,65 @@
     ],
     idPattern: '^[A-Za-z0-9._-]{6,120}$',
     imageHeaders: { Referer: BASE + '/' },
-    network: { mode: 'native', origin: BASE, vpnHint: true },
-    // Session media: authorize exact URL from videos() and public HTTPS redirects.
-    media: {
-      mode: 'native',
-      scope: 'session',
-      origin: BASE,
-      // Twitter CDN hosts after 302 from /media/video/{id}
-      domains: ['video.twimg.com', 'twimg.com'],
-    },
-    imageNetwork: {
-      mode: 'native',
-      origin: BASE,
-      domains: ['twiclip.app', 'pbs.twimg.com', 'twimg.com'],
-    },
+    // Align with official shortvideo sources (tikporn etc.)
+    network: { mode: 'browser', origin: BASE, vpnHint: true },
+    media: { mode: 'native', scope: 'session', origin: BASE },
+    imageNetwork: { mode: 'browser', origin: BASE, domains: ['twiclip.app', 'pbs.twimg.com'] },
     defaultFeed: '30d',
-    feeds: Object.entries(BOARDS).map(([key, b]) => ({ key, label: b.label })),
-    searchHint: '搜索标题关键词，或 @用户名；也可粘贴 clip id。',
+    feeds: Object.keys(BOARDS).map(function (key) {
+      return { key: key, label: BOARDS[key].label };
+    }),
+    searchHint: '搜索关键词或 @用户名',
 
-    resolveLink(input) {
-      const id = clipId(input);
-      return id || null;
+    resolveLink: function (input) {
+      return clipId(input) || null;
     },
 
-    async feed(key, { page: pageNo = 1, cursor } = {}) {
+    async feed(key, req) {
+      req = req || {};
       const conf = BOARDS[key] || BOARDS['30d'];
       let offset = 0;
-      if (cursor != null && cursor !== '') {
-        const n = Number(cursor);
+      if (req.cursor != null && req.cursor !== '') {
+        const n = Number(req.cursor);
         if (Number.isFinite(n) && n >= 0) offset = Math.floor(n);
       } else {
-        const p = Math.max(1, Number(pageNo) || 1);
+        const p = Math.max(1, Number(req.page) || 1);
         offset = (p - 1) * PAGE;
       }
       const data = await fetchClips(this, {
         board: conf.board,
         sort: conf.sort,
-        offset,
+        offset: offset,
         q: '',
         duration: '',
         likes: '0',
       });
       const items = [];
-      const seen = new Set();
-      for (const clip of data.items) {
-        const it = itemFromClip(clip);
-        if (!it || seen.has(it.id)) continue;
-        seen.add(it.id);
+      const seen = {};
+      for (let i = 0; i < data.items.length; i++) {
+        const it = itemFromClip(data.items[i]);
+        if (!it || seen[it.id]) continue;
+        seen[it.id] = true;
         items.push(it);
+      }
+      if (!items.length && offset === 0) {
+        throw Park.error('PARSE', 'TwiClip 榜单为空或解析失败');
       }
       const nextOffset = offset + data.items.length;
       const hasNext = data.total != null
         ? nextOffset < data.total && data.items.length > 0
         : data.items.length >= PAGE;
       return {
-        items,
+        items: items,
         page: Math.floor(offset / PAGE) + 1,
-        hasNext,
+        hasNext: hasNext,
         cursor: hasNext ? String(nextOffset) : undefined,
       };
     },
 
-    async search({ keyword, page: pageNo = 1, cursor } = {}) {
-      const q = String(keyword || '').trim();
+    async search(req) {
+      req = req || {};
+      const q = String(req.keyword || '').trim();
       if (!q) return { items: [], page: 1, hasNext: false };
       const asId = clipId(q);
       if (asId && asId === q) {
@@ -230,34 +229,34 @@
           items: [{
             id: asId,
             title: asId,
-            cover: safeHttps(`${BASE}/media/cover/${encodeURIComponent(asId)}`, BASE),
-            url: `${BASE}/?clip=${encodeURIComponent(asId)}`,
+            cover: safeHttps(BASE + '/media/cover/' + encodeURIComponent(asId), BASE),
+            url: BASE + '/?clip=' + encodeURIComponent(asId),
           }],
           page: 1,
           hasNext: false,
         };
       }
       let offset = 0;
-      if (cursor != null && cursor !== '') {
-        const n = Number(cursor);
+      if (req.cursor != null && req.cursor !== '') {
+        const n = Number(req.cursor);
         if (Number.isFinite(n) && n >= 0) offset = Math.floor(n);
       } else {
-        offset = (Math.max(1, Number(pageNo) || 1) - 1) * PAGE;
+        offset = (Math.max(1, Number(req.page) || 1) - 1) * PAGE;
       }
       const data = await fetchClips(this, {
         board: 'all',
         sort: 'rank',
-        offset,
-        q,
+        offset: offset,
+        q: q,
         duration: '',
         likes: '0',
       });
       const items = [];
-      const seen = new Set();
-      for (const clip of data.items) {
-        const it = itemFromClip(clip);
-        if (!it || seen.has(it.id)) continue;
-        seen.add(it.id);
+      const seen = {};
+      for (let i = 0; i < data.items.length; i++) {
+        const it = itemFromClip(data.items[i]);
+        if (!it || seen[it.id]) continue;
+        seen[it.id] = true;
         items.push(it);
       }
       const nextOffset = offset + data.items.length;
@@ -265,9 +264,9 @@
         ? nextOffset < data.total && data.items.length > 0
         : data.items.length >= PAGE;
       return {
-        items,
+        items: items,
         page: Math.floor(offset / PAGE) + 1,
-        hasNext,
+        hasNext: hasNext,
         cursor: hasNext ? String(nextOffset) : undefined,
       };
     },
@@ -275,37 +274,39 @@
     async detail(id) {
       const vid = clipId(id);
       if (!vid) throw Park.error('NOT_FOUND', '无效的 TwiClip 编号');
-      const cover = safeHttps(`${BASE}/media/cover/${encodeURIComponent(vid)}`, BASE);
       return {
         id: vid,
         title: vid,
-        cover,
-        url: `${BASE}/?clip=${encodeURIComponent(vid)}`,
+        cover: safeHttps(BASE + '/media/cover/' + encodeURIComponent(vid), BASE),
+        url: BASE + '/?clip=' + encodeURIComponent(vid),
         singleChapterId: '_',
         chapters: null,
       };
     },
 
-    async videos(id, episodeId = '_') {
+    async videos(id, episodeId) {
       const vid = clipId(episodeId && episodeId !== '_' ? episodeId : id);
       if (!vid) throw Park.error('NOT_FOUND', '无效的 TwiClip 编号');
-
-      const playUrl = await resolvePlayUrl(this, vid);
-      if (!playUrl) throw Park.error('NOT_FOUND', '无法解析播放地址');
-
-      // Prefer empty / twitter-compatible referrer for CDN; proxy host likes twiclip referer.
-      const headers = /video\.twimg\.com/i.test(playUrl)
-        ? {}
-        : { Referer: BASE + '/' };
-
-      return [{
-        url: playUrl,
-        quality: 0,
-        format: 'mp4',
-        label: '原画',
-        preferred: true,
-        headers,
-      }];
+      const proxy = BASE + '/media/video/' + encodeURIComponent(vid);
+      const resolved = await resolvePlayUrl(this, vid);
+      const out = [];
+      const push = function (url, preferred) {
+        if (!url || out.some(function (x) { return x.url === url; })) return;
+        const isTwimg = /video\.twimg\.com/i.test(url);
+        out.push({
+          url: url,
+          quality: 0,
+          format: 'mp4',
+          label: '原画',
+          preferred: !!preferred,
+          headers: isTwimg ? {} : { Referer: BASE + '/' },
+        });
+      };
+      // Final CDN URL first when available, then proxy fallback
+      if (resolved && resolved !== proxy) push(resolved, true);
+      push(proxy, out.length === 0);
+      if (!out.length) throw Park.error('UNSUPPORTED', '此影片暂无可用播放地址');
+      return out;
     },
   });
 })();

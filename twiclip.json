@@ -1,7 +1,7 @@
 {
   "key": "twiclip",
   "name": "TwiClip",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "entry": "twiclip.js",
   "type": "video"
 }

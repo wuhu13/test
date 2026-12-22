@@ -22,10 +22,24 @@
     } catch (_) { return ''; }
   }
 
+  function headerGet(headers, name) {
+    if (!headers) return '';
+    const want = String(name).toLowerCase();
+    if (typeof headers.get === 'function') {
+      return headers.get(name) || headers.get(want) || '';
+    }
+    for (const k of Object.keys(headers)) {
+      if (k.toLowerCase() === want) {
+        const v = headers[k];
+        return Array.isArray(v) ? (v[0] || '') : String(v || '');
+      }
+    }
+    return '';
+  }
+
   function clipId(value) {
     const s = String(value || '').trim();
     if (!s) return '';
-    // bare id: uuid, twixive-*, twivideo-*, x-*-n
     if (/^[A-Za-z0-9._-]{6,120}$/.test(s) && !s.includes('/')) return s;
     try {
       const u = new URL(s, BASE);
@@ -78,10 +92,61 @@
     return { items, total: Number.isFinite(total) ? total : null };
   }
 
+  // /media/video/{id} → 302 → https://video.twimg.com/...mp4
+  // Native player often fails on the intermediate host; resolve Location first.
+  async function resolvePlayUrl(ctx, vid) {
+    const proxy = `${BASE}/media/video/${encodeURIComponent(vid)}`;
+    try {
+      const res = await ctx.http.request({
+        url: proxy,
+        method: 'GET',
+        headers: {
+          Accept: '*/*',
+          Referer: BASE + '/',
+          Range: 'bytes=0-0',
+        },
+        timeout: 20000,
+        followRedirects: false,
+        responseType: 'text',
+      });
+      const status = res && res.status;
+      const loc = headerGet(res && res.headers, 'location');
+      if (status >= 300 && status < 400 && loc) {
+        const finalUrl = safeHttps(loc, BASE);
+        if (finalUrl) return finalUrl;
+      }
+      // Some edges may return 200 on the proxy itself
+      if (status === 200 || status === 206) return proxy;
+    } catch (_) { /* fall through */ }
+
+    // followRedirects true path: if runtime exposes final url after hop
+    try {
+      const res2 = await ctx.http.request({
+        url: proxy,
+        method: 'GET',
+        headers: {
+          Accept: '*/*',
+          Referer: BASE + '/',
+          Range: 'bytes=0-0',
+        },
+        timeout: 20000,
+        followRedirects: true,
+        responseType: 'text',
+      });
+      if (res2 && res2.url) {
+        const u = safeHttps(res2.url, BASE);
+        if (u && /video\.twimg\.com|\.mp4/i.test(u)) return u;
+      }
+      if (res2 && (res2.status === 200 || res2.status === 206)) return proxy;
+    } catch (_) { /* fall through */ }
+
+    return proxy;
+  }
+
   Park.register({
     key: 'twiclip',
     name: 'TwiClip',
-    version: '1.0.0',
+    version: '1.0.1',
     minAppVersion: '0.18.0',
     type: 'video',
     category: 'shortvideo',
@@ -96,8 +161,19 @@
     idPattern: '^[A-Za-z0-9._-]{6,120}$',
     imageHeaders: { Referer: BASE + '/' },
     network: { mode: 'native', origin: BASE, vpnHint: true },
-    media: { mode: 'native', scope: 'session', origin: BASE },
-    imageNetwork: { mode: 'native', origin: BASE, domains: ['twiclip.app'] },
+    // Session media: authorize exact URL from videos() and public HTTPS redirects.
+    media: {
+      mode: 'native',
+      scope: 'session',
+      origin: BASE,
+      // Twitter CDN hosts after 302 from /media/video/{id}
+      domains: ['video.twimg.com', 'twimg.com'],
+    },
+    imageNetwork: {
+      mode: 'native',
+      origin: BASE,
+      domains: ['twiclip.app', 'pbs.twimg.com', 'twimg.com'],
+    },
     defaultFeed: '30d',
     feeds: Object.entries(BOARDS).map(([key, b]) => ({ key, label: b.label })),
     searchHint: '搜索标题关键词，或 @用户名；也可粘贴 clip id。',
@@ -148,7 +224,6 @@
     async search({ keyword, page: pageNo = 1, cursor } = {}) {
       const q = String(keyword || '').trim();
       if (!q) return { items: [], page: 1, hasNext: false };
-      // Direct id open
       const asId = clipId(q);
       if (asId && asId === q) {
         return {
@@ -197,7 +272,6 @@
       };
     },
 
-    // shortvideo：可不实现 detail；仍提供便于搜索直达与收藏摘要
     async detail(id) {
       const vid = clipId(id);
       if (!vid) throw Park.error('NOT_FOUND', '无效的 TwiClip 编号');
@@ -215,31 +289,22 @@
     async videos(id, episodeId = '_') {
       const vid = clipId(episodeId && episodeId !== '_' ? episodeId : id);
       if (!vid) throw Park.error('NOT_FOUND', '无效的 TwiClip 编号');
-      const mediaUrl = `${BASE}/media/video/${encodeURIComponent(vid)}`;
-      // Optional reachability probe — soft fail still return URL for session player
-      try {
-        const checkText = await this.http.text(`${BASE}/media/check/${encodeURIComponent(vid)}`, {
-          timeout: 10000,
-          headers: { Accept: 'application/json', Referer: BASE + '/' },
-        });
-        let check = null;
-        try { check = JSON.parse(checkText); } catch (_) {}
-        if (check && check.status && check.status !== 'reachable' && check.status !== 'unknown') {
-          // status like missing / blocked
-          if (check.status === 'missing' || check.status === 'unavailable') {
-            throw Park.error('NOT_FOUND', '该视频在 TwiClip 上不可用');
-          }
-        }
-      } catch (e) {
-        if (e && e.code === 'NOT_FOUND') throw e;
-      }
+
+      const playUrl = await resolvePlayUrl(this, vid);
+      if (!playUrl) throw Park.error('NOT_FOUND', '无法解析播放地址');
+
+      // Prefer empty / twitter-compatible referrer for CDN; proxy host likes twiclip referer.
+      const headers = /video\.twimg\.com/i.test(playUrl)
+        ? {}
+        : { Referer: BASE + '/' };
+
       return [{
-        url: mediaUrl,
+        url: playUrl,
         quality: 0,
         format: 'mp4',
         label: '原画',
         preferred: true,
-        headers: { Referer: BASE + '/' },
+        headers,
       }];
     },
   });

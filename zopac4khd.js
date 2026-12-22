@@ -1,7 +1,7 @@
-/* 4KHD / Zopac gallery source for HentaiPark.
+/* 4KHD gallery source for HentaiPark.
  * Independent third-party image-gallery plugin. No video playback API is declared.
- * Site observed at https://zopac.ssuu.uk/ redirects to https://www.4khd.com/.
- * v1.0.1: fix incomplete image extraction, full pagination, richer preview grid.
+ * Entry: https://bswz.ssuu.uk/ (and zopac.ssuu.uk) → content on https://www.4khd.com/
+ * v1.0.2: correct homepage, better list titles/covers, full pagination + preview.
  */
 const BASE = 'https://www.4khd.com';
 
@@ -42,22 +42,53 @@ function contentInfo(value) {
   } catch (_) { return null; }
 }
 function cardFromAnchor(a) {
-  const info = contentInfo(a.href || a.getAttribute('href'));
+  const href = a.href || a.getAttribute('href') || '';
+  const info = contentInfo(href);
   if (!info) return null;
-  const box = a.closest('article, .item, .post, .entry, li, .col, [class*="item"], [class*="post"], [class*="thumb"]') || a;
-  const img = a.querySelector('img') || box.querySelector('img');
-  const titleNode = box.querySelector('h1,h2,h3,h4,.title,[class*="title"]') || a;
-  const title = txt(titleNode) || a.getAttribute('title') || ('4KHD album ' + info.id);
+  // WordPress block theme: title often lives in .wp-block-post-title sibling/parent
+  const box = a.closest(
+    'article, .wp-block-post, .item, .post, .entry, li, .col, [class*="item"], [class*="post"], [class*="thumb"]'
+  ) || a.parentElement || a;
+  let title = '';
+  const titleCandidates = [
+    box.querySelector('.wp-block-post-title a, .wp-block-post-title'),
+    box.querySelector('h1,h2,h3,h4,.title,[class*="title"]'),
+    a
+  ].filter(Boolean);
+  for (const n of titleCandidates) {
+    title = txt(n);
+    if (title && title.length > 3 && !/^4KHD$/i.test(title)) break;
+  }
+  if (!title || /^4KHD$/i.test(title)) {
+    title = a.getAttribute('title') || a.getAttribute('aria-label') || ('4KHD album ' + info.id);
+  }
+  // Prefer real cover image, skip generic site placeholder
+  let cover = '';
+  const imgs = [a.querySelector('img'), box.querySelector('img')].filter(Boolean);
+  for (const img of imgs) {
+    const u = imageValue(img, href || BASE);
+    if (u && !/4KHD-beautifulGirls|logo|avatar|placeholder/i.test(u)) {
+      cover = u;
+      break;
+    }
+  }
+  if (!cover && imgs[0]) cover = imageValue(imgs[0], href || BASE);
   return {
-    id: info.id, title: title.replace(/\s+/g, ' ').trim(),
-    cover: imageValue(img, a.href || BASE),
+    id: info.id,
+    title: title.replace(/\s+/g, ' ').replace(/&#\d+;/g, ' ').trim(),
+    cover,
     url: BASE + '/content/' + info.id + '/' + info.slug + '.html',
     mediaKind: 'comic'
   };
 }
 function extractCards(doc) {
   const out = [], seen = new Set();
-  for (const a of doc.querySelectorAll('a[href*="/content/"]')) {
+  // Prefer title anchors first for better titles, then any content link
+  const anchors = [
+    ...doc.querySelectorAll('a[href*="/content/"].wp-block-post-title, .wp-block-post-title a[href*="/content/"]'),
+    ...doc.querySelectorAll('a[href*="/content/"]')
+  ];
+  for (const a of anchors) {
     const item = cardFromAnchor(a);
     if (!item || seen.has(item.id)) continue;
     seen.add(item.id);
@@ -182,13 +213,13 @@ function parsePhotoCount(title) {
 Park.register({
   key: 'zopac4khd',
   name: '4KHD 3次元美图',
-  version: '1.0.1',
+  version: '1.0.2',
   minAppVersion: '0.9.2',
   type: 'comic',
   category: 'gallery',
-  description: '4KHD 真人写真、Cosplay 与图片套图浏览。独立第三方图片源。支持完整分页预览网格。',
-  homepage: 'https://zopac.ssuu.uk/',
-  domains: ['zopac.ssuu.uk', '4khd.com', 'www.4khd.com', 'm.4khd.com'],
+  description: '4KHD 真人写真、Cosplay 与图片套图浏览。独立第三方图片源。支持完整分页与预览网格。入口 bswz.ssuu.uk',
+  homepage: 'https://bswz.ssuu.uk/',
+  domains: ['bswz.ssuu.uk', 'zopac.ssuu.uk', '4khd.com', 'www.4khd.com', 'm.4khd.com', 'jmlva.uuss.uk'],
   language: 'zh',
   network: { mode: 'browser', origin: BASE, vpnHint: true },
   imageHeaders: { Referer: BASE + '/' },
@@ -201,7 +232,10 @@ Park.register({
     { key: 'album', label: '写真套图' }
   ],
   searchHint: '搜索模特、写真名称或作品标题',
-  linkPatterns: ['(?:zopac\\.ssuu\\.uk|4khd\\.com)/content/(\\d+)/([^/]+)\\.html'],
+  linkPatterns: [
+    '(?:bswz\\.ssuu\\.uk|zopac\\.ssuu\\.uk|4khd\\.com)/content/(\\d+)/([^/]+)\\.html',
+    '4khd\\.com/content/(\\d+)/([^/]+)\\.html'
+  ],
   idPattern: '^\\d+$',
   BASE,
 

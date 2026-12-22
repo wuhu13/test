@@ -1,0 +1,11 @@
+{
+  "key": "turbocr",
+  "name": "Turbo.cr",
+  "version": "1.0.0",
+  "minAppVersion": "0.18.0",
+  "type": "video",
+  "category": "adult",
+  "homepage": "https://turbo.cr/",
+  "description": "Turbo.cr 公开专辑浏览、专辑搜索、视频详情与原生 MP4 播放插件。",
+  "script": "turbocr.js"
+}

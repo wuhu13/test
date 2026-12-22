@@ -134,6 +134,7 @@
         const name = String(f.name || '').trim();
         const title = name || `视频 ${vid}`;
         const cover = safeHttps(f.thumb, pageUrl) || '';
+        // Bare token for chapters/episodeId; use asWorkItem() when exposing related cards.
         out.push({ id: vid, title, cover, url: `${BASE}/v/${vid}`, duration: f.dur || 0, size: f.size || 0, views: f.views || 0 });
       }
       return out;
@@ -154,9 +155,23 @@
     }
     return out;
   }
+  // Related / list cards must use work ids the app can open via detail() — bare tokens
+  // are treated as albums and yield NOT_FOUND. Prefix with v:.
+  function asVideoWork(item) {
+    if (!item) return null;
+    const bare = String(item.id || '').replace(/^v:/, '');
+    if (!/^[A-Za-z0-9_-]{6,80}$/.test(bare)) return null;
+    return {
+      id: `v:${bare}`,
+      title: item.title || `视频 ${bare}`,
+      cover: item.cover || '',
+      url: item.url || `${BASE}/v/${bare}`,
+    };
+  }
   function relatedVideoItems(doc, pageUrl, currentId) {
-    const out = [], seen = new Set([currentId]);
-    for (const a of doc.querySelectorAll('a.related[href*="/v/"], a[href*="/v/"][class*="related"]')) {
+    const bareCurrent = String(currentId || '').replace(/^v:/, '');
+    const out = [], seen = new Set([bareCurrent]);
+    for (const a of doc.querySelectorAll('a.related[href*="/v/"], a[href*="/v/"][class*="related"], a[href*="/v/"]')) {
       const href = safeHttps(attr(a, ['href']), pageUrl);
       const vid = videoId(href);
       if (!vid || seen.has(vid)) continue;
@@ -179,7 +194,7 @@
   }
 
   Park.register({
-    key: 'turbocr', name: 'Turbo.cr', version: '1.4.4', minAppVersion: '0.18.0',
+    key: 'turbocr', name: 'Turbo.cr', version: '1.4.5', minAppVersion: '0.18.0',
     type: 'video', category: 'adult', color: '#2878d0',
     description: 'Turbo.cr 专辑与 /v/ 视频页面；从视频页实际提取 MP4 直链并交给原生播放器。',
     homepage: BASE + '/', domains: ['turbo.cr'],
@@ -242,7 +257,7 @@
         const metaText = nodeText(doc.querySelector('.metarow'));
         const dims = metaText.match(/(\d{2,5})\s*[×x]\s*(\d{2,5})/i);
         const coverAspect = dims ? Number(dims[1]) / Number(dims[2]) : 16/9;
-        let related = relatedVideoItems(doc, url, vid);
+        let relatedBare = relatedVideoItems(doc, url, vid);
         const albumAnchor = doc.querySelector('a[href*="/a/"]');
         const parentAlbumId = albumAnchor ? albumId(attr(albumAnchor, ['href'])) : '';
         if (parentAlbumId) {
@@ -250,10 +265,18 @@
             const albumUrl = `${BASE}/a/${parentAlbumId}`;
             const albumDoc = await getDoc(this, albumUrl);
             const albumVideos = videoItems(albumDoc, albumUrl);
-            if (albumVideos.length) related = albumVideos.filter(item => item.id !== vid);
+            if (albumVideos.length) {
+              relatedBare = albumVideos.filter(item => String(item.id).replace(/^v:/, '') !== vid);
+            }
           } catch (_) { /* keep related from video page */ }
         }
-        const chapters = [{ id: vid, title }, ...related.map(item => ({ id: item.id, title: item.title }))];
+        // Chapters use bare ids (episodeId for videos()). Related cards need v: work ids
+        // so tapping them calls detail("v:…") instead of treating the token as an album.
+        const chapters = [{ id: vid, title }, ...relatedBare.map(item => ({
+          id: String(item.id).replace(/^v:/, ''),
+          title: item.title,
+        }))];
+        const related = relatedBare.map(asVideoWork).filter(Boolean);
         return {
           id: `v:${vid}`, title, cover, coverAspect, url, description,
           chapters: chapters.length > 1 ? chapters : null,
@@ -270,7 +293,6 @@
       const vids = videoItems(doc, url);
       const cover = safeHttps(meta(doc, 'meta[property="og:image"]'), url) || (vids.find(x => x.cover) || {}).cover || '';
       if (!vids.length) {
-        // Page fetched but no FILES / anchors — still return shell so user sees title
         return {
           id: `a:${aid}`, title, cover, url, description,
           chapters: null, singleChapterId: '_', related: [],
@@ -278,9 +300,10 @@
       }
       return {
         id: `a:${aid}`, title, cover, url, description,
-        chapters: vids.map(v => ({ id: v.id, title: v.title })),
+        chapters: vids.map(v => ({ id: String(v.id).replace(/^v:/, ''), title: v.title })),
         singleChapterId: undefined,
-        related: vids,
+        // Related row is tappable works → must be v: ids
+        related: vids.map(asVideoWork).filter(Boolean),
       };
     },
 

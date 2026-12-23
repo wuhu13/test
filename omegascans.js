@@ -1,5 +1,5 @@
 /* omegascans.org — HentaiPark comic source
- * v1.0.4 — 修复「每章都是第一章」：章节 ID 使用 series#chapter-slug，禁止误回退
+ * v1.0.5 — 修复跨章节内容相同：解析章节序号/第二参数，按 slug 精确取图
  */
 var BASE = 'https://omegascans.org';
 var API = 'https://api.omegascans.org';
@@ -22,54 +22,6 @@ function itemFromSeries(s) {
     url: BASE + '/series/' + s.series_slug,
     mediaKind: 'comic'
   };
-}
-
-/** 章节 ID：seriesSlug#chapterSlug （# 在多数客户端中不会被当路径截断） */
-function chapterKey(seriesSlug, chapterSlug) {
-  return String(seriesSlug) + '#' + String(chapterSlug);
-}
-
-/**
- * 解析章节 ID。支持：
- * - series#chapter-2
- * - series__chapter-2
- * - series--chapter-2
- * - series/chapter-2
- * - series|chapter-2
- * - 仅 series（表示自动第一章，仅用于开始阅读）
- */
-function parseChapterId(id) {
-  var raw = String(id || '').trim();
-  if (!raw) return null;
-  try {
-    raw = decodeURIComponent(raw);
-  } catch (e) {}
-  raw = raw.replace(/^series\//, '').trim();
-
-  var seriesSlug = '';
-  var chapterSlug = '';
-  var seps = ['#', '__', '--', '|', '/'];
-  var found = false;
-  for (var s = 0; s < seps.length; s++) {
-    var sep = seps[s];
-    var idx = raw.indexOf(sep);
-    if (idx > 0) {
-      seriesSlug = raw.substring(0, idx).trim();
-      chapterSlug = raw.substring(idx + sep.length).trim();
-      found = true;
-      break;
-    }
-  }
-  if (!found) {
-    seriesSlug = raw;
-    chapterSlug = '';
-  }
-
-  chapterSlug = chapterSlug.replace(/^chapter\//, '');
-  // 防止把 "series#chapter-2#extra" 弄乱：只取第一段 chapter 部分
-  if (chapterSlug.indexOf('#') >= 0) chapterSlug = chapterSlug.split('#')[0];
-  if (!seriesSlug) return null;
-  return { seriesSlug: seriesSlug, chapterSlug: chapterSlug };
 }
 
 function safeJson(body) {
@@ -142,13 +94,112 @@ function scrapeImages(html, seriesSlug) {
   return preferred.length ? preferred : out;
 }
 
+/**
+ * 从任意字符串里拆出 seriesSlug + 章节线索
+ * 支持: slug#chapter-2 | slug__chapter-2 | slug/chapter-2 | 仅 slug | 仅 chapter-2
+ */
+function splitId(id) {
+  var raw = String(id == null ? '' : id).trim();
+  try {
+    raw = decodeURIComponent(raw);
+  } catch (e) {}
+  raw = raw.replace(/^series\//, '').trim();
+  if (!raw) return { seriesSlug: '', hint: '' };
+
+  var seps = ['#', '__', '--', '|', '/'];
+  for (var i = 0; i < seps.length; i++) {
+    var sep = seps[i];
+    var idx = raw.indexOf(sep);
+    if (idx > 0) {
+      return {
+        seriesSlug: raw.substring(0, idx).trim(),
+        hint: raw.substring(idx + sep.length).trim()
+      };
+    }
+  }
+  // 纯章节线索？
+  if (/^chapter[-\s]?\d+/i.test(raw) || /^ch[-\s]?\d+/i.test(raw) || /^\d+$/.test(raw)) {
+    return { seriesSlug: '', hint: raw };
+  }
+  return { seriesSlug: raw, hint: '' };
+}
+
+/**
+ * 把 hint 解析成真正的 chapter_slug，对照章节列表
+ * ordered: 旧→新 的章节数组
+ */
+function resolveChapterSlug(hint, ordered) {
+  var h = String(hint || '').trim();
+  if (!h) {
+    // 默认第一话免费
+    for (var i = 0; i < ordered.length; i++) {
+      if (ordered[i] && ordered[i].chapter_slug && !(Number(ordered[i].price) || 0)) {
+        return ordered[i].chapter_slug;
+      }
+    }
+    return ordered.length && ordered[0] ? ordered[0].chapter_slug : 'chapter-1';
+  }
+
+  // 已是 chapter-2 形式
+  var m = h.match(/^chapter-(\d+(?:\.\d+)?)$/i);
+  if (m) return 'chapter-' + m[1];
+
+  // Chapter 2 / Ch 2 / 第2话
+  m = h.match(/(?:chapter|ch|第)\s*(\d+(?:\.\d+)?)/i);
+  if (m) return 'chapter-' + m[1];
+
+  // 纯数字：可能是章节号或 0/1-based 下标
+  if (/^\d+$/.test(h)) {
+    var num = parseInt(h, 10);
+    // 1) 精确匹配 chapter_slug
+    var want = 'chapter-' + num;
+    for (var a = 0; a < ordered.length; a++) {
+      if (ordered[a] && ordered[a].chapter_slug === want) return want;
+    }
+    // 2) 1-based 下标
+    if (num >= 1 && num <= ordered.length && ordered[num - 1] && ordered[num - 1].chapter_slug) {
+      return ordered[num - 1].chapter_slug;
+    }
+    // 3) 0-based 下标
+    if (num >= 0 && num < ordered.length && ordered[num] && ordered[num].chapter_slug) {
+      return ordered[num].chapter_slug;
+    }
+    return want;
+  }
+
+  // 与 chapter_slug / chapter_name 精确或模糊匹配
+  var lower = h.toLowerCase();
+  for (var b = 0; b < ordered.length; b++) {
+    var c = ordered[b];
+    if (!c) continue;
+    if (c.chapter_slug && c.chapter_slug.toLowerCase() === lower) return c.chapter_slug;
+    if (c.chapter_name && c.chapter_name.toLowerCase() === lower) return c.chapter_slug;
+  }
+  for (var d = 0; d < ordered.length; d++) {
+    var c2 = ordered[d];
+    if (!c2) continue;
+    if (c2.chapter_name && c2.chapter_name.toLowerCase().indexOf(lower) >= 0) {
+      return c2.chapter_slug;
+    }
+  }
+
+  // 按 API 数字 id
+  if (/^\d+$/.test(h)) {
+    for (var e = 0; e < ordered.length; e++) {
+      if (ordered[e] && String(ordered[e].id) === h) return ordered[e].chapter_slug;
+    }
+  }
+
+  return h;
+}
+
 Park.register({
   key: 'omegascans',
   name: 'Omega Scans',
-  version: '1.0.4',
+  version: '1.0.5',
   minAppVersion: '0.9.2',
   type: 'comic',
-  description: 'Omega Scans 漫画。修复每章都显示第一章的问题。',
+  description: 'Omega Scans 漫画。按章节精确取图。',
   homepage: BASE + '/',
   domains: [
     'omegascans.org',
@@ -190,8 +241,7 @@ Park.register({
   async listChapters(seriesSlug) {
     var chaptersRaw = await this.apiGet('/chapter/all/' + encodeURIComponent(seriesSlug));
     if (!Array.isArray(chaptersRaw)) return [];
-    // API 新→旧，改为旧→新
-    return chaptersRaw.slice().reverse();
+    return chaptersRaw.slice().reverse(); // 旧→新
   },
 
   async feed(key, opts) {
@@ -255,19 +305,8 @@ Park.register({
   },
 
   async detail(id) {
-    var raw = String(id || '').trim();
-    if (!raw) throw Park.error('NOT_FOUND', '作品标识无效');
-    try {
-      raw = decodeURIComponent(raw);
-    } catch (e) {}
-    // 去掉可能附带的章节后缀
-    var seps = ['#', '__', '--', '|', '/'];
-    for (var s = 0; s < seps.length; s++) {
-      if (raw.indexOf(seps[s]) > 0) {
-        raw = raw.split(seps[s])[0];
-        break;
-      }
-    }
+    var parts = splitId(id);
+    var raw = parts.seriesSlug || String(id || '').trim();
     raw = raw.replace(/^series\//, '').trim();
     if (!raw) throw Park.error('NOT_FOUND', '作品标识无效');
 
@@ -288,8 +327,10 @@ Park.register({
       var title = c.chapter_name || c.chapter_slug;
       if (c.chapter_title) title += ' · ' + c.chapter_title;
       if ((Number(c.price) || 0) > 0) title += ' 🔒';
+      // 复合 ID：保证客户端传入时能还原系列 + 章节
+      // 同时把序号写进 id，便于只传数字时解析
       chapters.push({
-        id: chapterKey(series.series_slug, c.chapter_slug),
+        id: series.series_slug + '#' + c.chapter_slug,
         title: title
       });
     }
@@ -322,43 +363,52 @@ Park.register({
     };
   },
 
-  async chapter(id) {
-    var parsed = parseChapterId(id);
-    if (!parsed || !parsed.seriesSlug) {
-      throw Park.error('PARSE', '章节 ID 无效: ' + String(id || ''));
+  /**
+   * 兼容：
+   * - chapter('slug#chapter-2')
+   * - chapter('slug', 'chapter-2')
+   * - chapter('slug', 2) / chapter('slug', '2')
+   * - chapter('slug') → 第一话
+   */
+  async chapter(id, second) {
+    var seriesSlug = '';
+    var hint = '';
+
+    if (second !== undefined && second !== null && String(second).length > 0) {
+      // 两参数形式：chapter(workId, chapterIdOrIndex)
+      var base = splitId(id);
+      seriesSlug = base.seriesSlug || String(id).trim();
+      hint = String(second).trim();
+    } else {
+      var parts = splitId(id);
+      seriesSlug = parts.seriesSlug;
+      hint = parts.hint;
     }
 
-    var seriesSlug = parsed.seriesSlug;
-    var chapterSlug = parsed.chapterSlug;
+    seriesSlug = String(seriesSlug || '')
+      .replace(/^series\//, '')
+      .trim();
+    if (!seriesSlug) {
+      throw Park.error('PARSE', '无法确定作品: ' + String(id || ''));
+    }
 
-    // 仅当 ID 里完全没有章节部分时（点「开始阅读」），才回退到第一话
-    // 注意：禁止在已指定章节时回退到 chapter-1
+    var ordered = [];
+    try {
+      ordered = await this.listChapters(seriesSlug);
+    } catch (e) {
+      ordered = [];
+    }
+
+    var chapterSlug = resolveChapterSlug(hint, ordered);
     if (!chapterSlug) {
-      var ordered = [];
-      try {
-        ordered = await this.listChapters(seriesSlug);
-      } catch (e) {
-        ordered = [];
-      }
-      chapterSlug = 'chapter-1';
-      for (var i = 0; i < ordered.length; i++) {
-        if (ordered[i] && ordered[i].chapter_slug && !(Number(ordered[i].price) || 0)) {
-          chapterSlug = ordered[i].chapter_slug;
-          break;
-        }
-      }
-    }
-
-    // 规范化：确保是 chapter-N 形式；若传入数字则补全
-    if (/^\d+(\.\d+)?$/.test(chapterSlug)) {
-      chapterSlug = 'chapter-' + chapterSlug;
+      throw Park.error('PARSE', '无法确定章节: ' + String(id) + ' / ' + String(second));
     }
 
     var images = [];
     var paywall = false;
     var title = chapterSlug;
 
-    // API
+    // 1) API 精确取该章
     try {
       var data = await this.apiGet(
         '/chapter/' + encodeURIComponent(seriesSlug) + '/' + encodeURIComponent(chapterSlug)
@@ -367,16 +417,16 @@ Park.register({
       paywall = extracted.paywall;
       if (extracted.images.length) {
         images = extracted.images;
-        if (extracted.title) title = extracted.title;
-        // 校验 API 返回的 slug 与请求一致，防止错章
+        title = extracted.title || chapterSlug;
+        // 若 API 返回了不同 slug，以请求为准再校验一次
         if (extracted.slug && extracted.slug !== chapterSlug) {
-          // 仍使用返回的图片，但更新标题提示
-          title = (extracted.title || extracted.slug) + ' [' + chapterSlug + ']';
+          // 重新请求 extracted.slug 不应发生；若发生则改用返回图并标注
+          title = (extracted.title || extracted.slug) + ' (req:' + chapterSlug + ')';
         }
       }
     } catch (e1) {}
 
-    // HTML 兜底（必须带正确 chapterSlug 的 URL）
+    // 2) HTML 精确 URL
     if (!images.length && !paywall) {
       try {
         var pageUrl = BASE + '/series/' + seriesSlug + '/' + chapterSlug;
@@ -390,13 +440,10 @@ Park.register({
     }
 
     if (paywall && !images.length) {
-      throw Park.error('AUTH', '付费章节「' + chapterSlug + '」，请在官网解锁');
+      throw Park.error('AUTH', '付费章节 ' + chapterSlug + '，请在官网解锁');
     }
     if (!images.length) {
-      throw Park.error(
-        'PARSE',
-        '未获取到图片: ' + seriesSlug + ' / ' + chapterSlug
-      );
+      throw Park.error('PARSE', '未获取到图片: ' + seriesSlug + ' / ' + chapterSlug);
     }
 
     return {

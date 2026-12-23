@@ -1,23 +1,37 @@
 /* galleryepic.uk — HentaiPark gallery source
  * type:comic + category:gallery, chapters:null, thumbnails → 预览网格
- * v1.0.2 — 修复列表无法加载（http.get 调用方式与解析容错）
+ * v1.0.3 — 图片经 Photon 转 PNG（解决 AVIF 无法显示）；修复 Coser 列表
  */
 var BASE = 'https://galleryepic.uk';
-var MEDIA = 'https://static.galleryepic.xyz/image';
+var MEDIA_HOST = 'static.galleryepic.xyz';
 var LANG = 'zh';
 
-function mediaUrl(uuid) {
+/** AVIF 无扩展名直链在多数 Android 解码器上失败；经 i*.wp.com 转为 PNG */
+function mediaUrl(uuid, opts) {
   if (!uuid) return '';
   var id = String(uuid).trim().toLowerCase();
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)) return '';
-  return MEDIA + '/' + id;
+  opts = opts || {};
+  // 轮询 i0-i3 分散负载
+  var n = 0;
+  for (var i = 0; i < id.length; i++) n = (n + id.charCodeAt(i)) % 4;
+  var q = 'ssl=1';
+  if (opts.w) q += '&w=' + opts.w;
+  return 'https://i' + n + '.wp.com/' + MEDIA_HOST + '/image/' + id + '?' + q;
+}
+
+/** 原始 AVIF 直链（备用） */
+function mediaUrlDirect(uuid) {
+  if (!uuid) return '';
+  var id = String(uuid).trim().toLowerCase();
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)) return '';
+  return 'https://' + MEDIA_HOST + '/image/' + id;
 }
 
 function txt(node) {
   return node ? Park.html.text(node).replace(/\s+/g, ' ').trim() : '';
 }
 
-/** 从页面 HTML（含 Next RSC）提取图集卡片 */
 function extractCards(html) {
   var out = [];
   var seen = {};
@@ -44,12 +58,11 @@ function extractCards(html) {
     out.push({
       id: id,
       title: title,
-      cover: mediaUrl(coverUuid),
+      cover: mediaUrl(coverUuid, { w: 640 }),
       url: BASE + '/' + LANG + '/cosplay/' + id,
       mediaKind: 'comic'
     });
   }
-  // 兜底：仅有链接时
   if (out.length === 0) {
     var re2 = /\/(?:zh|en)\/cosplay\/(\d+)/g;
     while ((m = re2.exec(html))) {
@@ -60,6 +73,43 @@ function extractCards(html) {
         title: '#' + m[1],
         cover: '',
         url: BASE + '/' + LANG + '/cosplay/' + m[1],
+        mediaKind: 'comic'
+      });
+    }
+  }
+  return out;
+}
+
+function extractCosers(html) {
+  var out = [];
+  var seen = {};
+  // /zh/coser/{id}/{page} ... image/{uuid} ... children":["Name"
+  var re = /\/zh\/coser\/(\d+)\/\d+\\",\\"target\\":\\"_blank\\".{0,500}?image\/([a-f0-9\-]+).{0,400}?children\\":\[\\"([^\\"]*)\\"/g;
+  var m;
+  while ((m = re.exec(html))) {
+    var id = m[1];
+    if (seen[id]) continue;
+    seen[id] = true;
+    var name = m[3] || ('Coser ' + id);
+    out.push({
+      id: 'coser:' + id,
+      title: name,
+      cover: mediaUrl(m[2], { w: 256 }),
+      url: BASE + '/' + LANG + '/coser/' + id + '/1',
+      mediaKind: 'comic'
+    });
+  }
+  // fallback looser
+  if (out.length === 0) {
+    re = /\/zh\/coser\/(\d+)\/\d+.{0,600}?image\/([a-f0-9\-]+)/g;
+    while ((m = re.exec(html))) {
+      if (seen[m[1]]) continue;
+      seen[m[1]] = true;
+      out.push({
+        id: 'coser:' + m[1],
+        title: 'Coser ' + m[1],
+        cover: mediaUrl(m[2], { w: 256 }),
+        url: BASE + '/' + LANG + '/coser/' + m[1] + '/1',
         mediaKind: 'comic'
       });
     }
@@ -133,7 +183,7 @@ function parseDetail(html, id) {
   }
   var parodyM = chunk.match(/\\"parody\\":\\"([^\\"]+)\\"/);
   return {
-    cover: mediaUrl((coverColM && coverColM[1]) || (coverM && coverM[1])),
+    cover: mediaUrl((coverColM && coverColM[1]) || (coverM && coverM[1]), { w: 640 }),
     photo: photoM ? Number(photoM[1]) : 0,
     selfie: selfieM ? Number(selfieM[1]) : 0,
     sizeMb: sizeM ? Number(sizeM[1]) : 0,
@@ -145,20 +195,28 @@ function parseDetail(html, id) {
 }
 
 var IMG_HEADERS = {
-  Referer: BASE + '/',
-  Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+  Referer: 'https://galleryepic.uk/',
+  Accept: 'image/png,image/webp,image/jpeg,image/avif,image/*,*/*;q=0.8'
 };
 
 Park.register({
   key: 'galleryepic',
   name: 'Gallery Epic',
-  version: '1.0.2',
+  version: '1.0.3',
   minAppVersion: '0.9.2',
   type: 'comic',
   category: 'gallery',
-  description: 'Gallery Epic Cosplay/写真。官方 gallery 预览。图片为 AVIF。',
+  description: 'Gallery Epic Cosplay/写真。图片经 Photon 转 PNG 兼容 Android。',
   homepage: BASE + '/' + LANG,
-  domains: ['galleryepic.uk', 'www.galleryepic.uk', 'static.galleryepic.xyz'],
+  domains: [
+    'galleryepic.uk',
+    'www.galleryepic.uk',
+    'static.galleryepic.xyz',
+    'i0.wp.com',
+    'i1.wp.com',
+    'i2.wp.com',
+    'i3.wp.com'
+  ],
   language: 'zh',
   network: { mode: 'browser', origin: BASE, vpnHint: true },
   imageHeaders: IMG_HEADERS,
@@ -193,25 +251,9 @@ Park.register({
     if (key === 'cosers') {
       var url = BASE + '/' + LANG + '/cosers/' + page;
       var pack = await this.getDoc(url);
-      var html = pack.html;
-      var items = [];
-      var seen = {};
-      var re = /\\"id\\":(\d+),\\"name\\":\\"([^\\"]+)\\",\\"nameEnglish\\":\\"([^\\"]*)\\",\\"avatar\\":\\"([a-f0-9\-]+)\\"/gi;
-      var m;
-      while ((m = re.exec(html))) {
-        var id = 'coser:' + m[1];
-        if (seen[id]) continue;
-        seen[id] = true;
-        items.push({
-          id: id,
-          title: m[2] + (m[3] && m[3] !== m[2] ? ' (' + m[3] + ')' : ''),
-          cover: mediaUrl(m[4]),
-          url: BASE + '/' + LANG + '/coser/' + m[1] + '/1',
-          mediaKind: 'comic'
-        });
-      }
-      var maxP = maxPage(html, /\/(?:zh|en)\/cosers\/(\d+)/g);
-      return { items: items, page: page, hasNext: maxP > page || items.length >= 20 };
+      var items = extractCosers(pack.html);
+      var maxP = maxPage(pack.html, /\/(?:zh|en)\/cosers\/(\d+)/g);
+      return { items: items, page: page, hasNext: maxP > page || items.length >= 15 };
     }
 
     var listUrl = BASE + '/' + LANG + '/cosplays/' + page;
@@ -248,25 +290,16 @@ Park.register({
     var seen = {};
     var ql = q.toLowerCase();
     var i;
-    for (i = 1; i <= 3 && items.length < 40; i++) {
+    for (i = 1; i <= 5 && items.length < 40; i++) {
       try {
         var pack = await this.getDoc(BASE + '/' + LANG + '/cosers/' + i);
-        var re = /\\"id\\":(\d+),\\"name\\":\\"([^\\"]+)\\",\\"nameEnglish\\":\\"([^\\"]*)\\",\\"avatar\\":\\"([a-f0-9\-]+)\\"/gi;
-        var m;
-        while ((m = re.exec(pack.html))) {
-          var name = m[2];
-          var en = m[3] || '';
-          if (name.toLowerCase().indexOf(ql) < 0 && en.toLowerCase().indexOf(ql) < 0) continue;
-          var id = 'coser:' + m[1];
-          if (seen[id]) continue;
-          seen[id] = true;
-          items.push({
-            id: id,
-            title: name + (en && en !== name ? ' (' + en + ')' : ''),
-            cover: mediaUrl(m[4]),
-            url: BASE + '/' + LANG + '/coser/' + m[1] + '/1',
-            mediaKind: 'comic'
-          });
+        var list = extractCosers(pack.html);
+        for (var j = 0; j < list.length; j++) {
+          var c = list[j];
+          if (c.title.toLowerCase().indexOf(ql) < 0) continue;
+          if (seen[c.id]) continue;
+          seen[c.id] = true;
+          items.push(c);
         }
       } catch (e2) {
         break;
@@ -277,12 +310,12 @@ Park.register({
         try {
           var pack2 = await this.getDoc(BASE + '/' + LANG + '/cosplays/' + i);
           var cards = extractCards(pack2.html);
-          for (var j = 0; j < cards.length; j++) {
-            var c = cards[j];
-            if (c.title.toLowerCase().indexOf(ql) < 0) continue;
-            if (seen[c.id]) continue;
-            seen[c.id] = true;
-            items.push(c);
+          for (var k = 0; k < cards.length; k++) {
+            var card = cards[k];
+            if (card.title.toLowerCase().indexOf(ql) < 0) continue;
+            if (seen[card.id]) continue;
+            seen[card.id] = true;
+            items.push(card);
           }
         } catch (e3) {
           break;
@@ -379,8 +412,8 @@ Park.register({
         return {
           url: u,
           headers: {
-            Referer: pageUrl,
-            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+            Referer: 'https://galleryepic.uk/',
+            Accept: 'image/png,image/webp,image/jpeg,image/*,*/*;q=0.8'
           }
         };
       })

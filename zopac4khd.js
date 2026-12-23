@@ -1,8 +1,8 @@
 /* 4KHD gallery source for HentaiPark.
  * Independent third-party image-gallery plugin. No video playback API is declared.
  * Entry: https://bswz.ssuu.uk/ → content on https://www.4khd.com/
- * v1.0.3: CRITICAL fix — use slug as unique id (numeric /content/22/ is category, not work id).
- *         Fixes "only 1 work in list", wrong title "4K高清", page count mismatch.
+ * v1.0.4: fix list covers (featured-image map), pagination hasNext, image headers.
+ * v1.0.3: use slug as unique id (numeric /content/22/ is category, not work id).
  */
 const BASE = 'https://www.4khd.com';
 const FOLDER_CANDIDATES = ['22', '2026', '2025', '2024', '2023', '2022'];
@@ -53,69 +53,86 @@ function contentInfo(value) {
   } catch (_) { return null; }
 }
 
-function cardFromAnchor(a) {
-  const href = a.href || a.getAttribute('href') || '';
-  const info = contentInfo(href);
-  if (!info) return null;
+function cleanTitle(s) {
+  return String(s || '')
+    .replace(/&#\d+;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  const box = a.closest(
-    'article, .wp-block-post, li.wp-block-post, .item, .post, .entry, li, .col, [class*="item"], [class*="post"], [class*="thumb"]'
-  ) || a.parentElement || a;
-
-  let title = '';
-  const titleCandidates = [
-    box.querySelector('.wp-block-post-title a'),
-    box.querySelector('.wp-block-post-title'),
-    box.querySelector('h1,h2,h3,h4'),
-    a
-  ].filter(Boolean);
-  for (const n of titleCandidates) {
-    const t = txt(n);
-    // skip site name / password / empty
-    if (t && t.length > 4 && !/^4KHD$/i.test(t) && !/^4K高清$/i.test(t) && !/提取密码/i.test(t)) {
-      title = t;
-      break;
-    }
+/** Build slug → cover map from featured-image anchors (more reliable than closest). */
+function buildCoverMap(doc) {
+  const map = new Map();
+  // 1) featured image blocks
+  for (const fig of doc.querySelectorAll('figure.wp-block-post-featured-image, .wp-block-post-featured-image')) {
+    const a = fig.querySelector('a[href*="/content/"]') || fig.closest('a[href*="/content/"]');
+    const img = fig.querySelector('img');
+    if (!a || !img) continue;
+    const info = contentInfo(a.href || a.getAttribute('href') || '');
+    if (!info) continue;
+    const u = imageValue(img, BASE);
+    if (u) map.set(info.id, u);
   }
-  if (!title) {
-    title = a.getAttribute('title') || a.getAttribute('aria-label') || info.slug;
+  // 2) any a[href*=/content/] that wraps an img
+  for (const a of doc.querySelectorAll('a[href*="/content/"]')) {
+    const info = contentInfo(a.href || a.getAttribute('href') || '');
+    if (!info || map.has(info.id)) continue;
+    const img = a.querySelector('img');
+    if (!img) continue;
+    const u = imageValue(img, BASE);
+    if (u) map.set(info.id, u);
   }
-  // clean HTML entities and collapse spaces
-  title = title.replace(/&#\d+;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
-
-  let cover = '';
-  const imgs = [
-    box.querySelector('.wp-block-post-featured-image img'),
-    a.querySelector('img'),
-    box.querySelector('img')
-  ].filter(Boolean);
-  for (const img of imgs) {
-    const u = imageValue(img, href || BASE);
-    if (u) { cover = u; break; }
-  }
-
-  return {
-    id: info.id,           // slug as unique id
-    title,
-    cover,
-    url: BASE + '/content/' + info.folder + '/' + encodeURIComponent(info.slug).replace(/%2F/gi, '/') + '.html',
-    mediaKind: 'comic',
-    _folder: info.folder   // keep for resolve
-  };
+  return map;
 }
 
 function extractCards(doc) {
   const out = [];
   const seen = new Set();
+  const covers = buildCoverMap(doc);
+
   const anchors = [
     ...doc.querySelectorAll('.wp-block-post-title a[href*="/content/"]'),
     ...doc.querySelectorAll('a[href*="/content/"]')
   ];
   for (const a of anchors) {
-    const item = cardFromAnchor(a);
-    if (!item || seen.has(item.id)) continue;
-    seen.add(item.id);
-    out.push(item);
+    const href = a.href || a.getAttribute('href') || '';
+    const info = contentInfo(href);
+    if (!info || seen.has(info.id)) continue;
+    seen.add(info.id);
+
+    let title = '';
+    const box = a.closest(
+      'article, .wp-block-post, li.wp-block-post, li, .item, .post, .entry'
+    ) || a.parentElement || a;
+    for (const n of [
+      box.querySelector('.wp-block-post-title a'),
+      box.querySelector('.wp-block-post-title'),
+      box.querySelector('h1,h2,h3,h4'),
+      a
+    ].filter(Boolean)) {
+      const t = cleanTitle(txt(n));
+      if (t && t.length > 4 && !/^4KHD$/i.test(t) && !/^4K高清$/i.test(t) && !/提取密码/i.test(t)) {
+        title = t;
+        break;
+      }
+    }
+    if (!title) title = cleanTitle(a.getAttribute('title') || a.getAttribute('aria-label') || info.slug);
+
+    let cover = covers.get(info.id) || '';
+    if (!cover) {
+      const img = box.querySelector('img');
+      if (img) cover = imageValue(img, BASE) || '';
+    }
+
+    out.push({
+      id: info.id,
+      title,
+      cover,
+      url: BASE + '/content/' + info.folder + '/' + info.slug + '.html',
+      mediaKind: 'comic'
+    });
   }
   return out;
 }
@@ -210,10 +227,19 @@ function pageLinks(doc, currentUrl) {
 function paginationHasNext(doc, page) {
   for (const a of doc.querySelectorAll('a[href]')) {
     const label = txt(a);
-    const href = a.getAttribute('href') || '';
-    if (/next|下一页|›|»/i.test(label)) return true;
-    const m = href.match(/\/page\/(\d+)\/?$/) || href.match(/\.html\/(\d+)\/?$/);
+    const href = (a.getAttribute('href') || '').toLowerCase();
+    if (/next|下一页|older|›|»|»/i.test(label)) return true;
+    // /page/2 or ?query-3-page=2
+    let m = href.match(/\/page\/(\d+)\/?/) || href.match(/[?&](?:query-\d+-)?page=(\d+)/);
     if (m && Number(m[1]) > page) return true;
+    m = href.match(/\.html\/(\d+)\/?$/);
+    if (m && Number(m[1]) > page) return true;
+  }
+  // also look for "page/N" in raw links even without being higher in label
+  if (page === 1) {
+    for (const a of doc.querySelectorAll('a[href*="/page/2"], a[href*="page=2"]')) {
+      return true;
+    }
   }
   return false;
 }
@@ -227,7 +253,7 @@ function parsePhotoCount(title) {
 Park.register({
   key: 'zopac4khd',
   name: '4KHD 3次元美图',
-  version: '1.0.3',
+  version: '1.0.4',
   minAppVersion: '0.9.2',
   type: 'comic',
   category: 'gallery',
@@ -236,7 +262,10 @@ Park.register({
   domains: ['bswz.ssuu.uk', 'zopac.ssuu.uk', '4khd.com', 'www.4khd.com', 'm.4khd.com', 'jmlva.uuss.uk'],
   language: 'zh',
   network: { mode: 'browser', origin: BASE, vpnHint: true },
-  imageHeaders: { Referer: BASE + '/' },
+  imageHeaders: {
+    Referer: BASE + '/',
+    'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+  },
   browseLayout: 'grid',
   defaultFeed: 'newest',
   feeds: [
@@ -275,7 +304,8 @@ Park.register({
     };
     const doc = await this.getDoc(BASE + (paths[key] || paths.newest));
     const items = extractCards(doc);
-    return { items, page: p, hasNext: paginationHasNext(doc, p) || items.length >= 8 };
+    // site shows ~12 per page; keep loading while full page or explicit next link
+    return { items, page: p, hasNext: paginationHasNext(doc, p) || items.length >= 10 };
   },
 
   async search({ keyword, page = 1 } = {}) {
@@ -285,7 +315,7 @@ Park.register({
     const url = BASE + '/?s=' + encodeURIComponent(q) + '&paged=' + p;
     const doc = await this.getDoc(url);
     const items = extractCards(doc);
-    return { items, page: p, hasNext: paginationHasNext(doc, p) || items.length >= 8 };
+    return { items, page: p, hasNext: paginationHasNext(doc, p) || items.length >= 10 };
   },
 
   /** Resolve slug → full content URL by searching lists or trying folder candidates. */
@@ -394,7 +424,10 @@ Park.register({
     return {
       pages: all.map(url => ({
         url,
-        headers: { Referer: firstUrl }
+        headers: {
+          Referer: firstUrl,
+          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+        }
       }))
     };
   },

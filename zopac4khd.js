@@ -1,9 +1,9 @@
 /* 4KHD gallery source for HentaiPark.
  * Independent third-party image-gallery plugin. No video playback API is declared.
  * Entry: https://bswz.ssuu.uk/ → content on https://www.4khd.com/
- * v1.0.5: stop filtering real covers (filename is always 4KHD-beautifulGirls.webp with unique hash).
- * v1.0.4: featured-image cover map, pagination hasNext, image headers.
- * v1.0.3: use slug as unique id (numeric /content/22/ is category, not work id).
+ * v1.0.6: use ?query-3-page=N for list pagination (site has ~3461 pages; /page/N was wrong).
+ * v1.0.5: stop filtering real covers (filename 4KHD-beautifulGirls.webp with unique hash).
+ * v1.0.3: use slug as unique id.
  */
 const BASE = 'https://www.4khd.com';
 const FOLDER_CANDIDATES = ['22', '2026', '2025', '2024', '2023', '2022'];
@@ -257,7 +257,7 @@ function parsePhotoCount(title) {
 Park.register({
   key: 'zopac4khd',
   name: '4KHD 3次元美图',
-  version: '1.0.5',
+  version: '1.0.6',
   minAppVersion: '0.9.2',
   type: 'comic',
   category: 'gallery',
@@ -300,26 +300,33 @@ Park.register({
 
   async feed(key, { page = 1 } = {}) {
     const p = Math.max(1, Math.floor(Number(page) || 1));
-    const paths = {
-      newest: p === 1 ? '/' : '/page/' + p + '/',
-      popular: p === 1 ? '/pages/popular' : '/pages/popular/' + p,
-      cosplay: p === 1 ? '/pages/cosplay' : '/pages/cosplay/' + p,
-      album: p === 1 ? '/pages/album' : '/pages/album/' + p
+    // Site grid uses block-query pagination: ?query-3-page=N (not /page/N)
+    // Homepage ~3461 pages, cosplay ~1658, album ~1648, popular ~426; ~12 items each
+    const bases = {
+      newest: '/',
+      popular: '/pages/popular',
+      cosplay: '/pages/cosplay',
+      album: '/pages/album'
     };
-    const doc = await this.getDoc(BASE + (paths[key] || paths.newest));
+    const basePath = bases[key] || bases.newest;
+    const url = p <= 1
+      ? BASE + basePath
+      : BASE + basePath + (basePath.indexOf('?') >= 0 ? '&' : '?') + 'query-3-page=' + p;
+    const doc = await this.getDoc(url);
     const items = extractCards(doc);
-    // site shows ~12 per page; keep loading while full page or explicit next link
-    return { items, page: p, hasNext: paginationHasNext(doc, p) || items.length >= 10 };
+    // Always continue while a full page is returned (site has thousands of pages)
+    return { items, page: p, hasNext: items.length >= 8 };
   },
 
   async search({ keyword, page = 1 } = {}) {
     const q = String(keyword || '').trim();
     const p = Math.max(1, Math.floor(Number(page) || 1));
     if (!q) return { items: [], page: p, hasNext: false };
+    // WordPress search still uses paged=
     const url = BASE + '/?s=' + encodeURIComponent(q) + '&paged=' + p;
     const doc = await this.getDoc(url);
     const items = extractCards(doc);
-    return { items, page: p, hasNext: paginationHasNext(doc, p) || items.length >= 10 };
+    return { items, page: p, hasNext: items.length >= 8 };
   },
 
   /** Resolve slug → full content URL by searching lists or trying folder candidates. */
@@ -328,7 +335,7 @@ Park.register({
     if (!safe) throw Park.error('NOT_FOUND', '作品标识无效');
 
     // 1) search recent list pages for matching slug
-    for (const route of ['/', '/pages/cosplay', '/pages/album', '/pages/popular', '/page/2/', '/page/3/']) {
+    for (const route of ['/', '/pages/cosplay', '/pages/album', '/pages/popular', '/?query-3-page=2', '/?query-3-page=3']) {
       try {
         const d = await this.getDoc(BASE + route);
         const card = extractCards(d).find(x => x.id === safe);

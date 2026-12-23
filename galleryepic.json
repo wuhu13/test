@@ -1,7 +1,7 @@
 {
   "key": "galleryepic",
   "name": "Gallery Epic",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "comic",
   "category": "gallery",
   "description": "Gallery Epic Cosplay/写真。官方 gallery 预览。图片为 AVIF（建议 Android 12+）。",

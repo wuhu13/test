@@ -1,9 +1,9 @@
-/* omegascans.org — HentaiPark comic source (本子)
- * v1.0.2 — 章节 ID 改用 __ 分隔；优先官网 HTML 取图，API 兜底
+/* omegascans.org — HentaiPark comic source
+ * v1.0.3 — 修复「无效结果」：兼容仅传作品 ID、pages 字符串数组、强化取图
  */
 var BASE = 'https://omegascans.org';
 var API = 'https://api.omegascans.org';
-var SEP = '__'; // 避免 / 在章节 ID 中被客户端截断
+var SEP = '__';
 
 function abs(url) {
   if (!url) return '';
@@ -25,41 +25,46 @@ function itemFromSeries(s) {
   };
 }
 
+function chapterKey(seriesSlug, chapterSlug) {
+  return String(seriesSlug) + SEP + String(chapterSlug);
+}
+
 function parseChapterId(id) {
   var raw = String(id || '').trim();
   if (!raw) return null;
   try {
     raw = decodeURIComponent(raw);
   } catch (e) {}
-  raw = raw.replace(/^series\//, '');
+  raw = raw.replace(/^series\//, '').trim();
 
   var seriesSlug = '';
   var chapterSlug = '';
 
   if (raw.indexOf(SEP) >= 0) {
     var i = raw.indexOf(SEP);
-    seriesSlug = raw.substring(0, i);
-    chapterSlug = raw.substring(i + SEP.length);
+    seriesSlug = raw.substring(0, i).trim();
+    chapterSlug = raw.substring(i + SEP.length).trim();
   } else if (raw.indexOf('/') >= 0) {
     var j = raw.indexOf('/');
-    seriesSlug = raw.substring(0, j);
-    chapterSlug = raw.substring(j + 1);
+    seriesSlug = raw.substring(0, j).trim();
+    chapterSlug = raw.substring(j + 1).trim();
   } else if (raw.indexOf('|') >= 0) {
     var k = raw.indexOf('|');
-    seriesSlug = raw.substring(0, k);
-    chapterSlug = raw.substring(k + 1);
+    seriesSlug = raw.substring(0, k).trim();
+    chapterSlug = raw.substring(k + 1).trim();
+  } else if (raw.indexOf('#') >= 0) {
+    var n = raw.indexOf('#');
+    seriesSlug = raw.substring(0, n).trim();
+    chapterSlug = raw.substring(n + 1).trim();
   } else {
-    return null;
+    // 仅作品 slug：后面再解析成第一章
+    seriesSlug = raw;
+    chapterSlug = '';
   }
 
-  seriesSlug = seriesSlug.trim();
-  chapterSlug = chapterSlug.trim().replace(/^chapter\//, '');
-  if (!seriesSlug || !chapterSlug) return null;
+  chapterSlug = chapterSlug.replace(/^chapter\//, '');
+  if (!seriesSlug) return null;
   return { seriesSlug: seriesSlug, chapterSlug: chapterSlug };
-}
-
-function chapterKey(seriesSlug, chapterSlug) {
-  return seriesSlug + SEP + chapterSlug;
 }
 
 function safeJson(body) {
@@ -74,90 +79,68 @@ function safeJson(body) {
   }
 }
 
-function extractImagesFromApi(data) {
-  if (!data || data.paywall) return { images: [], paywall: !!(data && data.paywall) };
+function imagesFromChapterPayload(data) {
+  if (!data) return { images: [], paywall: false, title: '' };
+  if (data.paywall) return { images: [], paywall: true, title: '' };
   var ch = data.chapter || data;
-  if (!ch) return { images: [], paywall: false };
-  var images = [];
+  if (!ch) return { images: [], paywall: false, title: '' };
+  var list = [];
   var cd = ch.chapter_data;
-  if (cd && typeof cd === 'object' && Array.isArray(cd.images)) {
-    images = cd.images;
-  } else if (typeof cd === 'string') {
+  if (cd && typeof cd === 'object' && Array.isArray(cd.images)) list = cd.images;
+  else if (typeof cd === 'string') {
     try {
       var p = JSON.parse(cd);
-      if (p && Array.isArray(p.images)) images = p.images;
+      if (p && Array.isArray(p.images)) list = p.images;
     } catch (e) {}
+  } else if (Array.isArray(ch.images)) list = ch.images;
+
+  var images = [];
+  for (var i = 0; i < list.length; i++) {
+    var u = abs(list[i]);
+    if (u) images.push(u);
   }
-  var out = [];
-  for (var i = 0; i < images.length; i++) {
-    var u = abs(images[i]);
-    if (u) out.push(u);
-  }
-  return { images: out, paywall: false, title: ch.chapter_name || '' };
+  return {
+    images: images,
+    paywall: false,
+    title: ch.chapter_name || ch.chapter_title || ''
+  };
 }
 
-function scrapeChapterImages(html, seriesSlug) {
+function scrapeImages(html, seriesSlug) {
   if (!html) return [];
   var text = String(html);
   var out = [];
   var seen = {};
-  // full urls
-  var re = /https:\/\/media\.omegascans\.org\/file\/[^"'\\\s<>]+/gi;
-  var m;
-  while ((m = re.exec(text))) {
-    var u = abs(m[0]);
-    if (!u) continue;
-    if (!/\.(jpe?g|png|webp)(?:$|\?)/i.test(u)) continue;
-    if (seen[u]) continue;
-    // prefer chapter pages under uploads/series/{slug}/
-    if (seriesSlug && u.indexOf('/uploads/series/' + seriesSlug + '/') < 0) {
-      // keep for fallback
+  var patterns = [
+    /https:\/\/media\.omegascans\.org\/file\/[^"'\\\s<>]+/gi,
+    /https:\\\/\\\/media\.omegascans\.org\\\/file\\\/[^"'\\\s<>]+/gi
+  ];
+  for (var p = 0; p < patterns.length; p++) {
+    var re = patterns[p];
+    var m;
+    while ((m = re.exec(text))) {
+      var u = abs(m[0].replace(/\\\//g, '/'));
+      if (!u || seen[u]) continue;
+      if (!/\.(jpe?g|png|webp)(?:$|\?)/i.test(u)) continue;
+      seen[u] = true;
+      out.push(u);
     }
-    seen[u] = true;
-    out.push(u);
   }
-  // also handle escaped \/ in RSC
-  var re2 = /https:\\\/\\\/media\.omegascans\.org\\\/file\\\/[^"'\\\s<>]+/gi;
-  while ((m = re2.exec(text))) {
-    var u2 = abs(m[0].replace(/\\\//g, '/'));
-    if (!u2 || seen[u2]) continue;
-    if (!/\.(jpe?g|png|webp)(?:$|\?)/i.test(u2)) continue;
-    seen[u2] = true;
-    out.push(u2);
-  }
-
+  if (!seriesSlug) return out;
   var preferred = [];
   for (var i = 0; i < out.length; i++) {
-    if (seriesSlug && out[i].indexOf('/uploads/series/' + seriesSlug + '/') >= 0) {
-      preferred.push(out[i]);
-    }
+    if (out[i].indexOf('/uploads/series/' + seriesSlug + '/') >= 0) preferred.push(out[i]);
   }
   return preferred.length ? preferred : out;
-}
-
-function pagesResult(images, title) {
-  return {
-    title: title || '',
-    pages: images.map(function (u) {
-      return {
-        url: u,
-        headers: {
-          Referer: BASE + '/',
-          Accept: 'image/webp,image/jpeg,image/png,image/*,*/*;q=0.8'
-        }
-      };
-    })
-  };
 }
 
 Park.register({
   key: 'omegascans',
   name: 'Omega Scans',
-  version: '1.0.2',
+  version: '1.0.3',
   minAppVersion: '0.9.2',
   type: 'comic',
-  category: 'manga',
-  description: 'Omega Scans 高清漫画。章节阅读修复（HTML+API）。',
+  description: 'Omega Scans 漫画。修复章节无效结果。',
   homepage: BASE + '/',
   domains: [
     'omegascans.org',
@@ -196,6 +179,19 @@ Park.register({
     return data;
   },
 
+  async resolveFirstChapterSlug(seriesSlug) {
+    var chaptersRaw = await this.apiGet('/chapter/all/' + encodeURIComponent(seriesSlug));
+    if (!Array.isArray(chaptersRaw) || !chaptersRaw.length) return 'chapter-1';
+    var ordered = chaptersRaw.slice().reverse();
+    for (var i = 0; i < ordered.length; i++) {
+      var c = ordered[i];
+      if (!c || !c.chapter_slug) continue;
+      if ((Number(c.price) || 0) > 0) continue;
+      return c.chapter_slug;
+    }
+    return ordered[0].chapter_slug || 'chapter-1';
+  },
+
   async feed(key, opts) {
     opts = opts || {};
     var page = Math.max(1, Math.floor(Number(opts.page) || 1));
@@ -213,8 +209,11 @@ Park.register({
       var it = itemFromSeries(list[i]);
       if (it) items.push(it);
     }
-    var last = Number(meta.last_page) || 1;
-    return { items: items, page: page, hasNext: page < last };
+    return {
+      items: items,
+      page: page,
+      hasNext: page < (Number(meta.last_page) || 1)
+    };
   },
 
   async search(opts) {
@@ -246,8 +245,11 @@ Park.register({
       var it = itemFromSeries(list[i]);
       if (it) items.push(it);
     }
-    var last = Number(meta.last_page) || 1;
-    return { items: items, page: page, hasNext: page < last };
+    return {
+      items: items,
+      page: page,
+      hasNext: page < (Number(meta.last_page) || 1)
+    };
   },
 
   async detail(id) {
@@ -256,8 +258,6 @@ Park.register({
     try {
       raw = decodeURIComponent(raw);
     } catch (e) {}
-
-    // 若带了章节后缀，只取 series
     if (raw.indexOf(SEP) >= 0) raw = raw.split(SEP)[0];
     if (raw.indexOf('/') >= 0) raw = raw.split('/')[0];
     raw = raw.replace(/^series\//, '').trim();
@@ -281,12 +281,10 @@ Park.register({
       if (!c || !c.chapter_slug) continue;
       var title = c.chapter_name || c.chapter_slug;
       if (c.chapter_title) title += ' · ' + c.chapter_title;
-      var price = Number(c.price) || 0;
-      if (price > 0) title += ' 🔒';
+      if ((Number(c.price) || 0) > 0) title += ' 🔒';
       chapters.push({
         id: chapterKey(series.series_slug, c.chapter_slug),
-        title: title,
-        cover: abs(c.chapter_thumbnail) || ''
+        title: title
       });
     }
 
@@ -304,10 +302,6 @@ Park.register({
 
     var desc = series.description || '';
     if (series.status) desc = (desc ? desc + '\n' : '') + '状态：' + series.status;
-    if (series.meta && series.meta.chapters_count) {
-      desc += (desc ? '\n' : '') + '章节：' + series.meta.chapters_count;
-    }
-    desc += (desc ? '\n' : '') + '带 🔒 为付费章节，需官网解锁。';
 
     return {
       id: series.series_slug,
@@ -324,54 +318,75 @@ Park.register({
 
   async chapter(id) {
     var parsed = parseChapterId(id);
-    if (!parsed) {
+    if (!parsed || !parsed.seriesSlug) {
       throw Park.error('PARSE', '章节 ID 无效: ' + String(id || ''));
     }
+
     var seriesSlug = parsed.seriesSlug;
     var chapterSlug = parsed.chapterSlug;
-    var images = [];
-    var title = chapterSlug;
-    var paywall = false;
 
-    // 1) 优先官网 HTML（与 homepage 同域，客户端更稳）
-    try {
-      var pageUrl = BASE + '/series/' + seriesSlug + '/' + chapterSlug;
-      var response = await this.http.get(pageUrl);
-      if (response && response.ok && response.body) {
-        var html =
-          typeof response.body === 'string' ? response.body : String(response.body || '');
-        images = scrapeChapterImages(html, seriesSlug);
-        var tm = html.match(/<title>([^<]+)/i);
-        if (tm) title = tm[1].replace(/\s*\|\s*Omega Scans\s*$/i, '').trim();
-      }
-    } catch (e) {}
-
-    // 2) API 兜底
-    if (!images.length) {
+    // 客户端若只传作品 ID（点「开始阅读」），自动定位第一章免费话
+    if (!chapterSlug) {
       try {
-        var data = await this.apiGet(
-          '/chapter/' +
-            encodeURIComponent(seriesSlug) +
-            '/' +
-            encodeURIComponent(chapterSlug)
-        );
-        var extracted = extractImagesFromApi(data);
-        paywall = extracted.paywall;
-        if (extracted.images.length) {
-          images = extracted.images;
-          if (extracted.title) title = extracted.title;
+        chapterSlug = await this.resolveFirstChapterSlug(seriesSlug);
+      } catch (e) {
+        chapterSlug = 'chapter-1';
+      }
+    }
+
+    var images = [];
+    var paywall = false;
+    var title = chapterSlug;
+
+    // A) API 优先（数据完整）
+    try {
+      var data = await this.apiGet(
+        '/chapter/' + encodeURIComponent(seriesSlug) + '/' + encodeURIComponent(chapterSlug)
+      );
+      var extracted = imagesFromChapterPayload(data);
+      paywall = extracted.paywall;
+      if (extracted.images.length) {
+        images = extracted.images;
+        if (extracted.title) title = extracted.title;
+      }
+    } catch (e1) {}
+
+    // B) 官网 HTML 兜底
+    if (!images.length && !paywall) {
+      try {
+        var pageUrl = BASE + '/series/' + seriesSlug + '/' + chapterSlug;
+        var response = await this.http.get(pageUrl);
+        if (response && response.ok && response.body) {
+          var html =
+            typeof response.body === 'string' ? response.body : String(response.body || '');
+          images = scrapeImages(html, seriesSlug);
         }
       } catch (e2) {}
     }
 
     if (paywall && !images.length) {
-      throw Park.error('AUTH', '付费章节，请在 omegascans.org 登录解锁');
+      throw Park.error('AUTH', '付费章节，请在官网解锁后阅读');
     }
     if (!images.length) {
-      throw Park.error('PARSE', '未获取到章节图片');
+      throw Park.error('PARSE', '未获取到章节图片: ' + seriesSlug + '/' + chapterSlug);
     }
 
-    return pagesResult(images, title);
+    // 同时提供对象与纯 URL，兼容不同客户端解析
+    var pages = [];
+    for (var i = 0; i < images.length; i++) {
+      pages.push({
+        url: images[i],
+        headers: {
+          Referer: BASE + '/',
+          Accept: 'image/webp,image/jpeg,image/png,image/*,*/*;q=0.8'
+        }
+      });
+    }
+
+    return {
+      title: title,
+      pages: pages
+    };
   },
 
   async random() {

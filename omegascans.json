@@ -1,0 +1,11 @@
+{
+  "key": "omegascans",
+  "name": "Omega Scans",
+  "version": "1.0.0",
+  "type": "comic",
+  "category": "manga",
+  "description": "Omega Scans 高清漫画。API 直连，支持最新/搜索/章节阅读。",
+  "homepage": "https://omegascans.org/",
+  "script": "omegascans.js",
+  "minAppVersion": "0.9.2"
+}

@@ -1,0 +1,11 @@
+{
+  "key": "ml042l",
+  "name": "萌萝社042L",
+  "version": "1.0.0",
+  "type": "comic",
+  "category": "gallery",
+  "description": "萌萝社 042l.com Cosplay/写真图集。官方 gallery 预览。",
+  "homepage": "https://042l.com/",
+  "script": "ml042l.js",
+  "minAppVersion": "0.9.2"
+}

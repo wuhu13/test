@@ -1,55 +1,49 @@
 /* galleryepic.uk — HentaiPark gallery source
  * Official CosplayTele-style: type comic + category gallery,
  * detail.chapters = null, detail.thumbnails = [urls] → 预览网格
- * v1.0.0
+ * v1.0.1 — 修复图片加载：强化请求头 / 域名 / AVIF 兼容
  */
 const BASE = 'https://galleryepic.uk';
 const MEDIA = 'https://static.galleryepic.xyz/image';
-const LANG = 'zh'; // 中文路径；可改为 en
+const LANG = 'zh';
+
+const UA =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+
+const IMG_HEADERS = {
+  'User-Agent': UA,
+  Referer: BASE + '/',
+  Origin: BASE,
+  Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+  'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
+};
 
 function txt(node) {
   return node ? Park.html.text(node).replace(/\s+/g, ' ').trim() : '';
 }
 
-function abs(value, base = BASE) {
-  if (!value) return '';
-  try {
-    const u = new URL(String(value).trim(), base);
-    if (u.protocol !== 'https:') return '';
-    return u.href;
-  } catch (_) { return ''; }
-}
-
 function mediaUrl(uuid) {
   if (!uuid) return '';
-  const id = String(uuid).trim();
-  if (!/^[a-f0-9-]{36}$/i.test(id)) return '';
+  const id = String(uuid).trim().toLowerCase();
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)) return '';
+  // 无扩展名 AVIF；部分客户端靠 Content-Type 识别
   return MEDIA + '/' + id;
 }
 
-function cosplayInfo(value) {
-  try {
-    const u = new URL(value, BASE);
-    if (!/^(www\.)?galleryepic\.uk$/i.test(u.hostname)) return null;
-    const m = u.pathname.match(/\/(?:zh|en)\/cosplay\/(\d+)\/?/i) ||
-      u.pathname.match(/\/cosplay\/(\d+)\/?/i);
-    if (!m) return null;
-    return { id: m[1] };
-  } catch (_) { return null; }
+function pageHeaders(url) {
+  return {
+    'User-Agent': UA,
+    Referer: url || (BASE + '/'),
+    Origin: BASE,
+    Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
+  };
 }
 
-/** Unescape a slice of Next.js RSC payload (quotes escaped as \"). */
-function unescapeRsc(s) {
-  return String(s || '')
-    .replace(/\\"/g, '"')
-    .replace(/\\\\/g, '\\');
-}
-
-/** Parse list cards from /zh/cosplays/{page} or /zh/coser/{id}/{page} HTML. */
 function extractCards(html) {
   const out = [];
   const seen = new Set();
-  const re = /\\"id\\":(\d+),\\"cover\\":\\"([a-f0-9\-]+)\\"/g;
+  const re = /\\"id\\":(\d+),\\"cover\\":\\"([a-f0-9\-]+)\\"/gi;
   let m;
   while ((m = re.exec(html))) {
     const id = m[1];
@@ -58,7 +52,7 @@ function extractCards(html) {
     const chunk = html.slice(m.index, m.index + 2800);
     const photoM = chunk.match(/\\"photo\\":(\d+)/);
     const selfieM = chunk.match(/\\"selfie\\":(\d+)/);
-    const coverColM = chunk.match(/\\"coverColumn\\":\\"([a-f0-9\-]+)\\"/);
+    const coverColM = chunk.match(/\\"coverColumn\\":\\"([a-f0-9\-]+)\\"/i);
     const coserM = chunk.match(/\\"coser\\":\{\\"id\\":\d+,\\"name\\":\\"([^\\"]+)\\"/);
     const charM = chunk.match(/\\"character\\":\\"([^\\"]+)\\"/);
     const photo = photoM ? Number(photoM[1]) : 0;
@@ -72,10 +66,11 @@ function extractCards(html) {
     if (photo > 0) title += ' ' + photo + 'P';
     if (selfie > 0) title += '+' + selfie + '自拍';
     const coverUuid = (coverColM && coverColM[1]) || m[2];
+    const cover = mediaUrl(coverUuid);
     out.push({
       id,
       title,
-      cover: mediaUrl(coverUuid),
+      cover,
       url: BASE + '/' + LANG + '/cosplay/' + id,
       mediaKind: 'comic',
       pages: photo + selfie || undefined
@@ -93,42 +88,49 @@ function paginationHasNextCosplays(html, page) {
   return Math.max.apply(null, pages) > page;
 }
 
-function paginationHasNextCoser(html, coserId, page) {
-  const re = new RegExp('/(?:zh|en)/coser/' + coserId + '/(\\d+)', 'g');
-  const pages = [];
+function scrapeAllImageUrls(html) {
+  const out = [];
+  const seen = new Set();
+  const re = /static\.galleryepic\.xyz\/image\/([a-f0-9\-]{36})/gi;
   let m;
-  while ((m = re.exec(html))) pages.push(Number(m[1]));
-  if (!pages.length) return false;
-  return Math.max.apply(null, pages) > page;
+  while ((m = re.exec(html))) {
+    const id = m[1].toLowerCase();
+    if (seen.has(id)) continue;
+    // skip avatar path if any slipped in
+    const prev = html.slice(Math.max(0, m.index - 20), m.index);
+    if (/avatar\//i.test(prev)) continue;
+    seen.add(id);
+    out.push(mediaUrl(id));
+  }
+  return out;
 }
 
-/** Parse full cosplay detail from RSC payload. */
 function parseCosplayDetail(html, id) {
   const marker = '\\"cosplay\\":{\\"id\\":' + id;
   let idx = html.indexOf(marker);
   if (idx < 0) {
-    // fallback: any cosplay block with this id
-    const m = html.match(new RegExp('\\\\"id\\\\":' + id + ',\\\\"cover\\\\":\\\\"([a-f0-9\\-]+)\\\\"'));
+    const m = html.match(new RegExp('\\\\"id\\\\":' + id + ',\\\\"cover\\\\":\\\\"([a-f0-9\\-]+)\\\\"', 'i'));
     if (!m) return null;
     idx = m.index;
   }
-  const chunk = html.slice(idx, idx + 120000);
+  const chunk = html.slice(idx, idx + 150000);
 
-  const coverM = chunk.match(/\\"cover\\":\\"([a-f0-9\-]+)\\"/);
-  const coverColM = chunk.match(/\\"coverColumn\\":\\"([a-f0-9\-]+)\\"/);
+  const coverM = chunk.match(/\\"cover\\":\\"([a-f0-9\-]+)\\"/i);
+  const coverColM = chunk.match(/\\"coverColumn\\":\\"([a-f0-9\-]+)\\"/i);
   const photoM = chunk.match(/\\"photo\\":(\d+)/);
   const selfieM = chunk.match(/\\"selfie\\":(\d+)/);
   const sizeM = chunk.match(/\\"size\\":(\d+)/);
 
   let images = [];
-  const imgM = chunk.match(/\\"images\\":\[((?:\\"[a-f0-9\-]+\\",?)*)\]/);
+  const imgM = chunk.match(/\\"images\\":\[((?:\\"[a-f0-9\-]+\\",?)*)\]/i);
   if (imgM) {
-    const ids = imgM[1].match(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/g) || [];
+    const ids = imgM[1].match(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/gi) || [];
     const seen = new Set();
     for (const u of ids) {
-      if (seen.has(u)) continue;
-      seen.add(u);
-      images.push(mediaUrl(u));
+      const idu = u.toLowerCase();
+      if (seen.has(idu)) continue;
+      seen.add(idu);
+      images.push(mediaUrl(idu));
     }
   }
 
@@ -161,26 +163,33 @@ function parseCosplayDetail(html, id) {
 Park.register({
   key: 'galleryepic',
   name: 'Gallery Epic',
-  version: '1.0.0',
+  version: '1.0.1',
   minAppVersion: '0.9.2',
   type: 'comic',
   category: 'gallery',
-  description: 'Gallery Epic Cosplay/写真图集。官方 gallery 预览（chapters:null + thumbnails）。',
+  description:
+    'Gallery Epic Cosplay/写真。官方 gallery 预览。图片为 AVIF（建议 Android 12+）。',
   homepage: BASE + '/' + LANG,
-  domains: ['galleryepic.uk', 'www.galleryepic.uk', 'static.galleryepic.xyz'],
+  domains: [
+    'galleryepic.uk',
+    'www.galleryepic.uk',
+    'static.galleryepic.xyz'
+  ],
   language: 'zh',
-  network: { mode: 'browser', origin: BASE, vpnHint: true },
-  imageHeaders: {
-    Referer: BASE + '/',
-    Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+  network: {
+    mode: 'browser',
+    origin: BASE,
+    vpnHint: true
   },
+  // 全局图片请求头（列表封面 + 阅读器）
+  imageHeaders: IMG_HEADERS,
   browseLayout: 'grid',
   defaultFeed: 'newest',
   feeds: [
     { key: 'newest', label: '最新图集' },
     { key: 'cosers', label: 'Coser 列表' }
   ],
-  searchHint: '搜索 Coser 名或作品 ID',
+  searchHint: '搜索 Coser 名或作品数字 ID',
   linkPatterns: [
     'galleryepic\\.uk/(?:zh|en)/cosplay/(\\d+)',
     'galleryepic\\.uk/cosplay/(\\d+)'
@@ -189,7 +198,13 @@ Park.register({
   BASE,
 
   async getHtml(url) {
-    const response = await this.http.get(url);
+    const response = await this.http.get(url, {
+      headers: {
+        'User-Agent': UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
+      }
+    });
     if (!response.ok) {
       if (response.status === 404) throw Park.error('NOT_FOUND', '页面不存在');
       throw Park.error('HTTP', '请求失败：' + response.status, { status: response.status });
@@ -199,8 +214,7 @@ Park.register({
   },
 
   async getDoc(url) {
-    const body = await this.getHtml(url);
-    return Park.html.parse(body);
+    return Park.html.parse(await this.getHtml(url));
   },
 
   async feed(key, { page = 1 } = {}) {
@@ -209,11 +223,10 @@ Park.register({
     if (key === 'cosers') {
       const url = BASE + '/' + LANG + '/cosers/' + p;
       const html = await this.getHtml(url);
-      const doc = Park.html.parse(html);
       const items = [];
       const seen = new Set();
-      // RSC: coser cards with id + name + avatar
-      const re = /\\"id\\":(\d+),\\"name\\":\\"([^\\"]+)\\",\\"nameEnglish\\":\\"([^\\"]*)\\",\\"avatar\\":\\"([a-f0-9\-]+)\\"/g;
+      const re =
+        /\\"id\\":(\d+),\\"name\\":\\"([^\\"]+)\\",\\"nameEnglish\\":\\"([^\\"]*)\\",\\"avatar\\":\\"([a-f0-9\-]+)\\"/gi;
       let m;
       while ((m = re.exec(html))) {
         const id = 'coser:' + m[1];
@@ -227,24 +240,6 @@ Park.register({
           mediaKind: 'comic'
         });
       }
-      // fallback: links
-      if (!items.length) {
-        for (const a of doc.querySelectorAll('a[href*="/coser/"]')) {
-          const href = a.getAttribute('href') || '';
-          const mm = href.match(/\/coser\/(\d+)/);
-          if (!mm || seen.has('coser:' + mm[1])) continue;
-          seen.add('coser:' + mm[1]);
-          const name = txt(a);
-          if (!name) continue;
-          items.push({
-            id: 'coser:' + mm[1],
-            title: name,
-            cover: '',
-            url: BASE + '/' + LANG + '/coser/' + mm[1] + '/1',
-            mediaKind: 'comic'
-          });
-        }
-      }
       const pages = [];
       const pre = /\/(?:zh|en)\/cosers\/(\d+)/g;
       let pm;
@@ -253,7 +248,6 @@ Park.register({
       return { items, page: p, hasNext };
     }
 
-    // newest cosplays
     const url = BASE + '/' + LANG + '/cosplays/' + p;
     const html = await this.getHtml(url);
     const items = extractCards(html);
@@ -269,18 +263,19 @@ Park.register({
     const p = Math.max(1, Math.floor(Number(page) || 1));
     if (!q) return { items: [], page: p, hasNext: false };
 
-    // numeric id → single work
     if (/^\d+$/.test(q)) {
       try {
         const d = await this.detail(q);
         return {
-          items: [{
-            id: d.id,
-            title: d.title,
-            cover: d.cover,
-            url: d.url,
-            mediaKind: 'comic'
-          }],
+          items: [
+            {
+              id: d.id,
+              title: d.title,
+              cover: d.cover,
+              url: d.url,
+              mediaKind: 'comic'
+            }
+          ],
           page: 1,
           hasNext: false
         };
@@ -289,19 +284,20 @@ Park.register({
       }
     }
 
-    // Match coser by name from coser directory pages (search API is gated)
     const items = [];
     const seen = new Set();
-    const maxPages = 3;
-    for (let i = 1; i <= maxPages && items.length < 40; i++) {
-      const url = BASE + '/' + LANG + '/cosers/' + i;
+    const ql = q.toLowerCase();
+
+    for (let i = 1; i <= 3 && items.length < 40; i++) {
       let html;
       try {
-        html = await this.getHtml(url);
-      } catch (_) { break; }
-      const re = /\\"id\\":(\d+),\\"name\\":\\"([^\\"]+)\\",\\"nameEnglish\\":\\"([^\\"]*)\\",\\"avatar\\":\\"([a-f0-9\-]+)\\"/g;
+        html = await this.getHtml(BASE + '/' + LANG + '/cosers/' + i);
+      } catch (_) {
+        break;
+      }
+      const re =
+        /\\"id\\":(\d+),\\"name\\":\\"([^\\"]+)\\",\\"nameEnglish\\":\\"([^\\"]*)\\",\\"avatar\\":\\"([a-f0-9\-]+)\\"/gi;
       let m;
-      const ql = q.toLowerCase();
       while ((m = re.exec(html))) {
         const name = m[2];
         const en = m[3] || '';
@@ -319,16 +315,16 @@ Park.register({
       }
     }
 
-    // Also try latest list titles containing keyword
     if (items.length < 10) {
       for (let i = 1; i <= 2; i++) {
         let html;
         try {
           html = await this.getHtml(BASE + '/' + LANG + '/cosplays/' + i);
-        } catch (_) { break; }
-        const cards = extractCards(html);
-        for (const c of cards) {
-          if (c.title.toLowerCase().indexOf(q.toLowerCase()) < 0) continue;
+        } catch (_) {
+          break;
+        }
+        for (const c of extractCards(html)) {
+          if (c.title.toLowerCase().indexOf(ql) < 0) continue;
           if (seen.has(c.id)) continue;
           seen.add(c.id);
           items.push(c);
@@ -345,20 +341,21 @@ Park.register({
     const raw = String(id || '').trim();
     if (!raw) throw Park.error('NOT_FOUND', '作品标识无效');
 
-    // Coser directory → list their albums as thumbnails overview
     if (raw.startsWith('coser:')) {
       const coserId = raw.slice(6);
       const url = BASE + '/' + LANG + '/coser/' + coserId + '/1';
       const html = await this.getHtml(url);
       const albums = extractCards(html);
       const doc = Park.html.parse(html);
-      let title = txt(doc.querySelector('h1')) || txt(doc.querySelector('title')) || ('Coser ' + coserId);
+      let title =
+        txt(doc.querySelector('h1')) ||
+        txt(doc.querySelector('title')) ||
+        'Coser ' + coserId;
       title = title.replace(/\s*\|\s*Gallery Epic\s*$/i, '').trim();
-      const cover = (albums[0] && albums[0].cover) || '';
       return {
         id: raw,
         title,
-        cover,
+        cover: (albums[0] && albums[0].cover) || '',
         url,
         pages: albums.length,
         description: '共 ' + albums.length + ' 套图集（请从列表进入具体图集）',
@@ -373,34 +370,25 @@ Park.register({
     const url = BASE + '/' + LANG + '/cosplay/' + raw;
     const html = await this.getHtml(url);
     const doc = Park.html.parse(html);
-    const meta = parseCosplayDetail(html, raw);
+    let meta = parseCosplayDetail(html, raw);
+
     if (!meta || !meta.images.length) {
-      // fallback: scrape static.galleryepic.xyz/image/uuid from HTML
-      const uuids = [];
-      const seen = new Set();
-      const ure = /static\.galleryepic\.xyz\/image\/([a-f0-9\-]{36})/g;
-      let um;
-      while ((um = ure.exec(html))) {
-        if (seen.has(um[1])) continue;
-        seen.add(um[1]);
-        uuids.push(mediaUrl(um[1]));
-      }
-      if (!uuids.length) throw Park.error('PARSE', '未解析到图集图片');
+      const scraped = scrapeAllImageUrls(html);
+      if (!scraped.length) throw Park.error('PARSE', '未解析到图集图片');
       if (!meta) {
-        return {
-          id: raw,
-          title: (txt(doc.querySelector('h1')) || txt(doc.querySelector('title')) || raw)
-            .replace(/\s*\|\s*Gallery Epic\s*$/i, '').trim(),
-          cover: uuids[0],
-          url,
-          pages: uuids.length,
-          description: '',
-          authors: [],
-          chapters: null,
-          thumbnails: uuids.slice()
+        meta = {
+          cover: scraped[0],
+          photo: scraped.length,
+          selfie: 0,
+          sizeMb: 0,
+          images: scraped,
+          cosers: [],
+          characters: [],
+          parody: ''
         };
+      } else {
+        meta.images = scraped;
       }
-      meta.images = uuids;
     }
 
     let title = txt(doc.querySelector('h1'));
@@ -416,7 +404,13 @@ Park.register({
     const descParts = [];
     if (meta.photo) descParts.push(meta.photo + ' 张照片');
     if (meta.selfie) descParts.push(meta.selfie + ' 张自拍');
-    if (meta.sizeMb) descParts.push((meta.sizeMb >= 1024 ? (meta.sizeMb / 1024).toFixed(2) + ' GB' : meta.sizeMb + ' MB'));
+    if (meta.sizeMb) {
+      descParts.push(
+        meta.sizeMb >= 1024
+          ? (meta.sizeMb / 1024).toFixed(2) + ' GB'
+          : meta.sizeMb + ' MB'
+      );
+    }
     if (meta.parody) descParts.push(meta.parody);
 
     return {
@@ -428,7 +422,6 @@ Park.register({
       description: descParts.join(' · '),
       authors: meta.cosers,
       chapters: null,
-      // CosplayTele pattern → 详情预览网格
       thumbnails: meta.images.slice()
     };
   },
@@ -442,27 +435,16 @@ Park.register({
 
     const url = BASE + '/' + LANG + '/cosplay/' + raw;
     const html = await this.getHtml(url);
-    const meta = parseCosplayDetail(html, raw);
+    let meta = parseCosplayDetail(html, raw);
     let images = (meta && meta.images) || [];
-    if (!images.length) {
-      const seen = new Set();
-      const ure = /static\.galleryepic\.xyz\/image\/([a-f0-9\-]{36})/g;
-      let um;
-      while ((um = ure.exec(html))) {
-        if (seen.has(um[1])) continue;
-        seen.add(um[1]);
-        images.push(mediaUrl(um[1]));
-      }
-    }
+    if (!images.length) images = scrapeAllImageUrls(html);
     if (!images.length) throw Park.error('PARSE', '未解析到图集图片');
 
+    const headers = pageHeaders(url);
     return {
-      pages: images.map((url) => ({
-        url,
-        headers: {
-          Referer: BASE + '/',
-          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
-        }
+      pages: images.map((imageUrl) => ({
+        url: imageUrl,
+        headers
       }))
     };
   },
@@ -475,13 +457,14 @@ Park.register({
     const url = BASE + '/' + LANG + '/cosplay/' + raw;
     const html = await this.getHtml(url);
     const meta = parseCosplayDetail(html, raw);
-    const images = (meta && meta.images) || [];
+    let images = (meta && meta.images) || scrapeAllImageUrls(html);
     const p = Math.max(1, Math.floor(Number(page) || 1));
     const size = 40;
     const start = (p - 1) * size;
     const slice = images.slice(start, start + size);
+    const headers = pageHeaders(url);
     return {
-      thumbnails: slice.map((u) => ({ url: u })),
+      thumbnails: slice.map((u) => ({ url: u, headers })),
       hasNext: start + size < images.length
     };
   },

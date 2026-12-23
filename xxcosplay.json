@@ -1,0 +1,11 @@
+{
+  "key": "xxcosplay",
+  "name": "xxcosplay",
+  "version": "1.0.0",
+  "type": "comic",
+  "category": "gallery",
+  "description": "xxcosplay Cosplay/写真图集。官方 gallery 预览（chapters:null + thumbnails）。",
+  "homepage": "https://xxcosplay.com/",
+  "script": "xxcosplay.js",
+  "minAppVersion": "0.9.2"
+}

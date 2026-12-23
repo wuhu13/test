@@ -1,10 +1,10 @@
 {
   "key": "zopac4khd",
   "name": "4KHD 3次元美图",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "type": "comic",
   "category": "gallery",
-  "description": "4KHD 真人写真、Cosplay 与图片套图。入口 bswz.ssuu.uk。修复列表封面与分页。",
+  "description": "4KHD 真人写真、Cosplay 与图片套图。入口 bswz.ssuu.uk。修复列表封面被误过滤。",
   "homepage": "https://bswz.ssuu.uk/",
   "script": "zopac4khd.js",
   "minAppVersion": "0.9.2"

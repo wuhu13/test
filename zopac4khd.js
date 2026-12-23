@@ -1,7 +1,8 @@
 /* 4KHD gallery source for HentaiPark.
  * Independent third-party image-gallery plugin. No video playback API is declared.
  * Entry: https://bswz.ssuu.uk/ → content on https://www.4khd.com/
- * v1.0.4: fix list covers (featured-image map), pagination hasNext, image headers.
+ * v1.0.5: stop filtering real covers (filename is always 4KHD-beautifulGirls.webp with unique hash).
+ * v1.0.4: featured-image cover map, pagination hasNext, image headers.
  * v1.0.3: use slug as unique id (numeric /content/22/ is category, not work id).
  */
 const BASE = 'https://www.4khd.com';
@@ -31,7 +32,8 @@ function imageValue(img, base) {
   for (const raw of candidates) {
     const first = String(raw).split(',')[0].trim().split(/\s+/)[0];
     const u = abs(first, base);
-    if (u && !/placeholder|spacer|blank\.(gif|png)|logo|avatar|icon|sprite|4KHD-beautifulGirls/i.test(u)) return u;
+    // Site uses filename 4KHD-beautifulGirls.webp for real covers (unique by path hash) — do not filter it out
+    if (u && !/placeholder|spacer|blank\.(gif|png)|logo|avatar|icon|sprite/i.test(u)) return u;
   }
   return '';
 }
@@ -151,7 +153,9 @@ function imageUrls(doc, pageUrl) {
     const u = abs(value, pageUrl);
     if (!u) return;
     if (!/\.(jpe?g|png|webp|gif|avif)(?:[?#]|$)/i.test(u)) return;
-    if (/logo|avatar|icon|sprite|placeholder|blank\.(gif|png)|emoji|smiley|button|badge|4KHD-beautifulGirls/i.test(u)) return;
+    // Skip site chrome; keep 4KHD-beautifulGirls only out of chapter pages (it's the list cover template name)
+    if (/logo|avatar|icon|sprite|placeholder|blank\.(gif|png)|emoji|smiley|button|badge/i.test(u)) return;
+    if (/\/4KHD-beautifulGirls\.webp/i.test(u)) return;
     if (/[?&]w=(?:[1-9]|[1-9]\d|1[0-4]\d)(?:&|$)/i.test(u) && !/w=1[3-9]\d{2}|w=[2-9]\d{3}/i.test(u)) return;
     const key = basenameKey(u);
     if (seen.has(key)) return;
@@ -253,7 +257,7 @@ function parsePhotoCount(title) {
 Park.register({
   key: 'zopac4khd',
   name: '4KHD 3次元美图',
-  version: '1.0.4',
+  version: '1.0.5',
   minAppVersion: '0.9.2',
   type: 'comic',
   category: 'gallery',
@@ -370,8 +374,8 @@ Park.register({
 
     const og = doc.querySelector('meta[property="og:image"]');
     const firstPageImages = imageUrls(doc, url);
+    // og:image and list covers use .../4KHD-beautifulGirls.webp with unique path hash — that is valid
     let cover = abs(og && og.getAttribute('content'), url) || firstPageImages[0] || '';
-    if (/4KHD-beautifulGirls/i.test(cover) && firstPageImages[0]) cover = firstPageImages[0];
 
     const pageUrls = pageLinks(doc, url);
     const photoFromTitle = parsePhotoCount(title);

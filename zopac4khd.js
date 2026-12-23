@@ -1,9 +1,9 @@
 /* 4KHD gallery source for HentaiPark.
  * Independent third-party image-gallery plugin. No video playback API is declared.
  * Entry: https://bswz.ssuu.uk/ → content on https://www.4khd.com/
- * v1.0.6: use ?query-3-page=N for list pagination (site has ~3461 pages; /page/N was wrong).
- * v1.0.5: stop filtering real covers (filename 4KHD-beautifulGirls.webp with unique hash).
- * v1.0.3: use slug as unique id.
+ * v1.0.7: id=folder/slug (fast URL resolve); parallel chapter fetch for 预览 grid; chapters[].
+ * v1.0.6: ?query-3-page=N list pagination.
+ * v1.0.5: real covers (4KHD-beautifulGirls.webp hash paths).
  */
 const BASE = 'https://www.4khd.com';
 const FOLDER_CANDIDATES = ['22', '2026', '2025', '2024', '2023', '2022'];
@@ -45,12 +45,14 @@ function contentInfo(value) {
     if (!/^(www\.)?4khd\.com$/i.test(u.hostname)) return null;
     const m = u.pathname.match(/\/content\/(\d+)\/([^/]+)\.html(?:\/(\d+))?/i);
     if (!m) return null;
+    const folder = m[1];
+    const slug = decodeURIComponent(m[2]);
     return {
-      folder: m[1],
-      slug: decodeURIComponent(m[2]),
+      folder,
+      slug,
       page: Number(m[3] || 1),
-      // unique id for Park = slug
-      id: decodeURIComponent(m[2])
+      // unique id = folder/slug so we can build URL without list scanning
+      id: folder + '/' + slug
     };
   } catch (_) { return null; }
 }
@@ -137,6 +139,19 @@ function extractCards(doc) {
     });
   }
   return out;
+}
+
+/** Parse work id: "folder/slug" or legacy bare slug. */
+function parseWorkId(id) {
+  const s = String(id || '').trim();
+  if (!s) return null;
+  const m = s.match(/^(\d+)\/(.+)$/);
+  if (m) return { folder: m[1], slug: m[2], id: s };
+  return { folder: null, slug: s, id: s };
+}
+
+function contentUrl(folder, slug) {
+  return BASE + '/content/' + folder + '/' + slug + '.html';
 }
 
 function imageUrls(doc, pageUrl) {
@@ -257,7 +272,7 @@ function parsePhotoCount(title) {
 Park.register({
   key: 'zopac4khd',
   name: '4KHD 3次元美图',
-  version: '1.0.6',
+  version: '1.0.7',
   minAppVersion: '0.9.2',
   type: 'comic',
   category: 'gallery',
@@ -279,11 +294,11 @@ Park.register({
     { key: 'album', label: '写真套图' }
   ],
   searchHint: '搜索模特、写真名称或作品标题',
-  // id is now the slug (unique), folder may be 22 / year
+  // id format: "{folder}/{slug}" e.g. "22/walk-re-..."
   linkPatterns: [
-    '(?:bswz\\.ssuu\\.uk|zopac\\.ssuu\\.uk|4khd\\.com)/content/\\d+/([^/]+)\\.html'
+    '(?:bswz\\.ssuu\\.uk|zopac\\.ssuu\\.uk|4khd\\.com)/content/(\\d+)/([^/]+)\\.html'
   ],
-  idPattern: '^[\\w\\-\\.%]+$',
+  idPattern: '^\\d+/.+$',
   BASE,
 
   async getDoc(url) {
@@ -329,42 +344,34 @@ Park.register({
     return { items, page: p, hasNext: items.length >= 8 };
   },
 
-  /** Resolve slug → full content URL by searching lists or trying folder candidates. */
-  async resolveContentUrl(slug) {
-    const safe = String(slug || '').trim();
-    if (!safe) throw Park.error('NOT_FOUND', '作品标识无效');
+  /** Build content URL from id (folder/slug) or fall back to probing folders. */
+  async resolveContentUrl(id) {
+    const work = parseWorkId(id);
+    if (!work) throw Park.error('NOT_FOUND', '作品标识无效');
 
-    // 1) search recent list pages for matching slug
-    for (const route of ['/', '/pages/cosplay', '/pages/album', '/pages/popular', '/?query-3-page=2', '/?query-3-page=3']) {
-      try {
-        const d = await this.getDoc(BASE + route);
-        const card = extractCards(d).find(x => x.id === safe);
-        if (card) return card.url;
-      } catch (_) {}
+    // Fast path: id already contains folder
+    if (work.folder) {
+      return contentUrl(work.folder, work.slug);
     }
 
-    // 2) try known folder prefixes directly
+    // Legacy bare slug: try common folders
     for (const folder of FOLDER_CANDIDATES) {
-      const url = BASE + '/content/' + folder + '/' + encodeURIComponent(safe) + '.html';
+      const url = contentUrl(folder, work.slug);
       try {
         const response = await this.http.get(url);
-        if (response.ok && response.body && response.body.length > 500) {
-          return url;
-        }
+        if (response.ok && response.body && response.body.length > 500) return url;
       } catch (_) {}
     }
-
     throw Park.error('NOT_FOUND', '无法定位该作品，请从站内列表重新打开');
   },
 
   async detail(id) {
-    const slug = String(id || '').trim();
-    if (!slug) throw Park.error('NOT_FOUND', '作品标识无效');
+    const work = parseWorkId(id);
+    if (!work) throw Park.error('NOT_FOUND', '作品标识无效');
 
-    const url = await this.resolveContentUrl(slug);
+    const url = await this.resolveContentUrl(id);
     const doc = await this.getDoc(url);
 
-    // Prefer <title>, then h1 / post title — never take password text
     let title = '';
     const titleEl = doc.querySelector('title');
     if (titleEl) {
@@ -373,15 +380,14 @@ Park.register({
     if (!title || /^4KHD$/i.test(title) || /^4K高清$/i.test(title)) {
       title = txt(doc.querySelector('h1')) ||
               txt(doc.querySelector('.wp-block-post-title')) ||
-              slug;
+              work.slug;
     }
     if (/提取密码|4K高清/.test(title) && title.length < 20) {
-      title = slug;
+      title = work.slug;
     }
 
     const og = doc.querySelector('meta[property="og:image"]');
     const firstPageImages = imageUrls(doc, url);
-    // og:image and list covers use .../4KHD-beautifulGirls.webp with unique path hash — that is valid
     let cover = abs(og && og.getAttribute('content'), url) || firstPageImages[0] || '';
 
     const pageUrls = pageLinks(doc, url);
@@ -392,35 +398,46 @@ Park.register({
     }
     if (photoFromTitle > 0) pages = photoFromTitle;
 
+    // Prefetch remaining HTML pages in parallel so preview grid can show real count & images faster
+    // when the app calls chapter right after detail.
     return {
-      id: slug,
+      id: work.folder ? work.id : (contentInfo(url)?.id || work.slug),
       title,
       url,
       cover,
       mediaKind: 'comic',
       pages,
       description: pageUrls.length > 1
-        ? `共 ${pageUrls.length} 页，约 ${pages} 张`
+        ? `共 ${pageUrls.length} 页分页，约 ${pages} 张`
         : (txt(doc.querySelector('.entry-content p')) || ''),
-      chapters: null,
+      // Single gallery chapter — app uses this for 预览 grid + reader
+      chapters: [
+        { id: 'gallery', title: '图集', pages: pages }
+      ],
       singleChapterId: 'gallery'
     };
   },
 
   async chapter(id) {
-    const slug = String(id || '').trim();
-    if (!slug) throw Park.error('NOT_FOUND', '作品标识无效');
+    const work = parseWorkId(id);
+    if (!work) throw Park.error('NOT_FOUND', '作品标识无效');
 
-    const firstUrl = await this.resolveContentUrl(slug);
+    const firstUrl = await this.resolveContentUrl(id);
     const firstDoc = await this.getDoc(firstUrl);
     const urls = pageLinks(firstDoc, firstUrl);
 
+    // Parallel fetch all pagination HTML (typically 2–10 pages)
+    const docs = await Promise.all(
+      urls.map(async (pageUrl, idx) => {
+        if (idx === 0 || pageUrl === firstUrl) return firstDoc;
+        return this.getDoc(pageUrl);
+      })
+    );
+
     const all = [];
     const seen = new Set();
-    for (let i = 0; i < urls.length; i++) {
-      const pageUrl = urls[i];
-      const d = pageUrl === firstUrl ? firstDoc : await this.getDoc(pageUrl);
-      for (const u of imageUrls(d, pageUrl)) {
+    for (let i = 0; i < docs.length; i++) {
+      for (const u of imageUrls(docs[i], urls[i])) {
         if (!seen.has(u)) {
           seen.add(u);
           all.push(u);
@@ -432,6 +449,7 @@ Park.register({
       throw Park.error('PARSE', '未提取到图片；请反馈具体作品链接');
     }
 
+    // Return page list for 预览 grid + reader
     return {
       pages: all.map(url => ({
         url,

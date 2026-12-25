@@ -5,7 +5,7 @@
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.9',
+  version: '0.1.10',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
@@ -24,9 +24,17 @@ Park.register({
     'imgx001.pixibb.com',
     'imgx002.pixibb.com',
     'imgx003.pixibb.com',
+    'imgx004.pixibb.com',
+    'imgx005.pixibb.com',
+    'imgx006.pixibb.com',
+    'imgx007.pixibb.com',
+    'imgx008.pixibb.com',
+    'imgx009.pixibb.com',
+    'imgx010.pixibb.com',
     'images01.pixibb.com',
     'images02.pixibb.com',
     'images03.pixibb.com',
+    'images04.pixibb.com',
     'new.pixibb.com',
   ],
   linkPatterns: [
@@ -46,11 +54,21 @@ Park.register({
       'imgx001.pixibb.com',
       'imgx002.pixibb.com',
       'imgx003.pixibb.com',
+      'imgx004.pixibb.com',
+      'imgx005.pixibb.com',
+      'imgx006.pixibb.com',
+      'imgx007.pixibb.com',
+      'imgx008.pixibb.com',
+      'imgx009.pixibb.com',
+      'imgx010.pixibb.com',
       'images01.pixibb.com',
       'images02.pixibb.com',
       'images03.pixibb.com',
+      'images04.pixibb.com',
       'wpmedia001.pixibb.com',
       'pixibb.com',
+      'cosplay.pixibb.com',
+      'sexy.pixibb.com',
       'pixieugirls.com',
     ],
   },
@@ -61,13 +79,11 @@ Park.register({
     { key: 'sexy', label: '性感女孩' },
     { key: 'eu', label: '欧洲女孩' },
     { key: 'models', label: '模型' },
-    { key: 'albums', label: '专辑' },
     { key: 'videos', label: '视频' },
     { key: 'anime', label: '动漫' },
     { key: 'almost-real', label: '几乎是真实的' },
     { key: 'ai-lookbook', label: 'AI Lookbook' },
     { key: 'toon', label: '卡通女孩' },
-    { key: 'all', label: '全部图集' },
   ],
   searchHint: '角色、Coser、作品名',
 
@@ -862,15 +878,20 @@ Park.register({
   },
 
   async chapter(id, chapterId) {
-    // 模型下的某个图集
-    if (String(id || '').startsWith('model:') && chapterId) {
-      const { images } = await this._collectAllImages(chapterId);
-      if (!images.length) throw Park.error('PARSE', '图集图片为空');
-      return { id: String(chapterId), pages: images.map((url) => ({ url })) };
+    // 模型主页进入：id=model:xxx, chapterId=host/slug
+    let workId = String(id || '');
+    const ch = chapterId != null && chapterId !== '' ? String(chapterId) : '';
+    if (workId.startsWith('model:') && ch) {
+      workId = ch;
     }
-    const { images } = await this._collectAllImages(id);
+    // 有的客户端把章节 id 直接当第一个参数
+    if (workId.startsWith('model:') && !ch) {
+      throw Park.error('PARSE', '请选择具体图集章节');
+    }
+    const { images } = await this._collectAllImages(workId);
     if (!images.length) throw Park.error('PARSE', '图集图片为空');
     return {
+      id: workId,
       pages: images.map((url) => ({ url })),
     };
   },

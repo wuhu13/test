@@ -35,7 +35,9 @@
     const cat = b.category && typeof b.category === 'object' ? pick(b.category, ['name', 'title']) : pick(b, ['category_name', 'category']);
     return {
       id, title: clean(pick(b, ['title', 'name', 'book_name'], '未命名作品')),
-      cover: abs(pick(b, ['cover_url', 'cover', 'cover_image', 'thumbnail'])),
+      // HentaiPark novel list contract: do not use source artwork as a list cover.
+      // AliceSW covers may contain explicit imagery; let the app render its text-book fallback.
+      cover: '',
       mediaKind: 'novel', language: 'zh', authors: author ? [clean(author)] : [],
       subtitle: clean(pick(b, ['synopsis', 'description', 'intro', 'summary'])),
       category: clean(cat), tags, uploaded: clean(pick(b, ['created_at', 'published_at', 'updated_at', 'date']))
@@ -67,9 +69,9 @@
   };
 
   Park.register({
-    key: 'alicesw_novel', name: '爱丽丝书屋', version: '1.0.0', minAppVersion: '0.9.2',
+    key: 'alicesw_novel', name: '爱丽丝书屋', version: '1.0.1', minAppVersion: '0.9.2',
     type: 'novel', category: 'novel', homepage: BASE, domains: ['alicesw.com'],
-    description: '爱丽丝书屋小说阅读（授权接入）', browseLayout: 'list', defaultFeed: 'latest',
+    description: '爱丽丝书屋小说阅读（授权接入）', defaultFeed: 'latest',
     linkPatterns: ['alicesw\\.com/books/(\\d+)'], idPattern: '^(\\d+)$',
     feeds: [
       { key: 'latest', label: '最新作品' },
@@ -145,7 +147,8 @@
       const cat = book.category && typeof book.category === 'object' ? pick(book.category, ['name']) : pick(book, ['category_name', 'category']);
       return {
         id: String(id), title: clean(pick(book, ['title', 'name', 'book_name'], '未命名作品')),
-        cover: abs(pick(book, ['cover_url', 'cover', 'cover_image'], doc?.querySelector('meta[property="og:image"]')?.getAttribute('content') || '')),
+        // Keep novel details text-only too; never surface potentially explicit book artwork.
+        cover: '',
         mediaKind: 'novel', language: 'zh', authors: author ? [clean(author)] : [],
         category: clean(cat), tags: tags.map(name => ({ namespace: 'tag', label: '标签', tags: [{ name }] })),
         description: clean(pick(book, ['synopsis', 'description', 'intro', 'summary'])),

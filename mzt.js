@@ -1,13 +1,14 @@
 /**
  * HentaiPark 插件 - 妹子图 (mzt.111404.xyz)
  * key: mzt
- * 能力：标签筛选（对齐官网） / 搜索 / 整套原图阅读
+ * v0.0.3 - 标签筛选对齐官网 + 详情页图片预览（对齐官方写真插件）
  */
 (function () {
   'use strict';
 
   const BASE = 'https://mzt.111404.xyz';
   const PAGE_SIZE = 12;
+  const cache = new Map();
 
   // 与官网顶部筛选对齐
   const FEEDS = [
@@ -35,16 +36,28 @@
     }
   }
 
+  function remember(raw) {
+    if (!raw || !raw.id) return;
+    cache.delete(String(raw.id));
+    cache.set(String(raw.id), { raw, time: Date.now() });
+    while (cache.size > 60) cache.delete(cache.keys().next().value);
+  }
+
+  function pagesFrom(raw) {
+    const urls = Array.isArray(raw && raw.urls) ? raw.urls.map(absUrl).filter(Boolean) : [];
+    return urls.map((url) => ({ url }));
+  }
+
   function itemFrom(raw) {
     if (!raw || !Number.isSafeInteger(raw.id) || raw.id < 1) return null;
-    const urls = Array.isArray(raw.urls) ? raw.urls.map(absUrl).filter(Boolean) : [];
-    if (!urls.length) return null;
+    const pages = pagesFrom(raw);
+    if (!pages.length) return null;
     const title = String(raw.title || '').trim() || `图集 ${raw.id}`;
     return {
       id: String(raw.id),
       title,
-      cover: urls[0],
-      pages: urls.length,
+      cover: pages[0].url,
+      pages: pages.length,
       uploaded: raw.created_at || '',
       url: `${BASE}/#/gallery/${raw.id}`,
     };
@@ -59,14 +72,21 @@
     if (!data || !Array.isArray(data.items)) {
       throw Park.error('PARSE', '列表数据格式无效');
     }
+    data.items.forEach(remember);
     return data;
   }
 
   async function fetchOne(source, id) {
-    const data = await source.http.json(`${BASE}/urls/${id}`);
+    const key = String(id);
+    const cached = cache.get(key);
+    if (cached && Date.now() - cached.time < 10 * 60 * 1000) {
+      return cached.raw;
+    }
+    const data = await source.http.json(`${BASE}/urls/${encodeURIComponent(key)}`);
     if (!data || !data.item) {
       throw Park.error('NOT_FOUND', '图集不存在');
     }
+    remember(data.item);
     return data.item;
   }
 
@@ -78,14 +98,21 @@
   Park.register({
     key: 'mzt',
     name: '妹子图',
-    version: '0.0.2',
+    version: '0.0.3',
     minAppVersion: '0.13.6',
     type: 'comic',
     category: 'gallery',
     color: '#1b61c9',
-    description: '妹子图写真图集（XIUREN / 微密圈 / Cosplay 等），标签筛选对齐官网，支持搜索与整套原图',
+    description: '妹子图写真图集（XIUREN / 微密圈 / Cosplay 等），标签筛选对齐官网，详情支持整套图片预览与阅读',
     homepage: BASE,
-    domains: ['mzt.111404.xyz', '111404.xyz', 'postimg.cc', 'i.postimg.cc', 'image.acg.lol'],
+    domains: [
+      'mzt.111404.xyz',
+      '111404.xyz',
+      'postimg.cc',
+      'i.postimg.cc',
+      'image.acg.lol',
+      'acg.lol',
+    ],
     linkPatterns: [
       'mzt\\.111404\\.xyz.*[?#/].*?(\\d{4,})',
       'mzt\\.111404\\.xyz/urls/(\\d+)',
@@ -95,7 +122,16 @@
       Referer: BASE + '/',
     },
     network: { mode: 'auto' },
-    imageNetwork: { mode: 'browser' },
+    imageNetwork: {
+      mode: 'browser',
+      domains: [
+        'postimg.cc',
+        'i.postimg.cc',
+        'image.acg.lol',
+        'acg.lol',
+        'mzt.111404.xyz',
+      ],
+    },
 
     defaultFeed: 'all',
     feeds: FEEDS.map(({ key, label }) => ({ key, label })),
@@ -142,6 +178,9 @@
       const raw = await fetchOne(this, id);
       const it = itemFrom(raw);
       if (!it) throw Park.error('NOT_FOUND', '此图集没有可用图片');
+      const pages = pagesFrom(raw);
+      // 详情页预览：返回前若干张缩略信息 + 完整章节，对齐官方写真插件阅读体验
+      const preview = pages.slice(0, 12).map((p) => p.url);
       return {
         id: it.id,
         title: it.title,
@@ -149,6 +188,8 @@
         pages: it.pages,
         uploaded: it.uploaded,
         url: it.url,
+        // 部分客户端会用 images 做详情页预览条
+        images: preview,
         chapters: [
           {
             id: '1',
@@ -161,12 +202,12 @@
 
     async chapter(id, chapterId) {
       const raw = await fetchOne(this, id);
-      const urls = Array.isArray(raw.urls) ? raw.urls.map(absUrl).filter(Boolean) : [];
-      if (!urls.length) throw Park.error('NOT_FOUND', '此图集没有可用图片');
+      const pages = pagesFrom(raw);
+      if (!pages.length) throw Park.error('NOT_FOUND', '此图集没有可用图片');
       return {
         id: String(chapterId || '1'),
         title: String(raw.title || '').trim() || `图集 ${id}`,
-        pages: urls.map((url) => ({ url })),
+        pages,
       };
     },
   });

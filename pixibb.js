@@ -5,7 +5,7 @@
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.13',
+  version: '0.1.14',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
@@ -925,13 +925,15 @@ Park.register({
         mediaKind: 'comic',
         pages: albums.length,
         description: `共 ${albums.length} 个图集（已翻 ${maxPage} 页）`,
+        // 模型页的每个图集都是独立章节。封面必须跟随章节对象，
+        // 不能放进作品级 thumbnails：作品级缩略图会被阅读器当作
+        // 同一章节的页面预览，点击任意封面都可能进入默认第一章。
         chapters: albums.map((a) => ({
           id: a.id,
           title: a.title,
           pages: 1,
+          ...(a.cover ? { cover: a.cover, thumbnail: a.cover } : {}),
         })),
-        // 预览用封面；阅读器可能只先显示前 12，点「加载更多」继续
-        thumbnails: albums.map((a) => a.cover).filter(Boolean),
       };
     }
 

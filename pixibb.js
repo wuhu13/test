@@ -5,7 +5,7 @@
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.4',
+  version: '0.1.5',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
@@ -60,18 +60,18 @@ Park.register({
   ],
   searchHint: '角色、Coser、作品名',
 
-  // 全部走 albums / category 分页，避免 home 混入分类入口卡片
+  // 第1页用 home 最新流，翻页走 albums/category；伪条目由标题/封面过滤
   _FEED: {
     cosplay: {
       page: (n) =>
         n <= 1
-          ? 'https://cosplay.pixibb.com/albums/'
+          ? 'https://cosplay.pixibb.com/home2/'
           : `https://cosplay.pixibb.com/albums/page/${n}/`,
     },
     sexy: {
       page: (n) =>
         n <= 1
-          ? 'https://sexy.pixibb.com/albums/'
+          ? 'https://sexy.pixibb.com/home1/'
           : `https://sexy.pixibb.com/albums/page/${n}/`,
     },
     eu: {
@@ -164,14 +164,15 @@ Park.register({
   _isJunkTitle(title) {
     const t = String(title || '').trim();
     if (!t || t.length < 2) return true;
+    // 分类入口 / 栏目广告（如「欧盟女孩新品」）
     if (
-      /^(欧盟女孩|欧洲女孩|性感女孩|角色扮演|卡通女孩|几乎是真实|动漫|新品|View All|Cosplay|Sexy Girls|Eu Girls|Toon Girls|Almost Real|Anime)(新品)?$/i.test(
-        t
-      )
+      /^(欧盟|欧洲|性感|角色扮演|卡通|几乎是真实|动漫)?(女孩)?(新品)?$/i.test(t) ||
+      /^(View All|Cosplay|Sexy Girls|Eu Girls|Eu Girls New|Toon Girls|Almost Real|Anime|Albums)$/i.test(t) ||
+      /^(欧盟女孩|欧洲女孩|性感女孩)(新品)?$/i.test(t)
     ) {
       return true;
     }
-    if (/新品$/.test(t) && t.length < 12) return true;
+    if (/新品$/.test(t) && t.length <= 12) return true;
     return false;
   },
 

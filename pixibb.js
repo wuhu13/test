@@ -1,24 +1,26 @@
 /**
  * PixiBB Cosplay（完整分页版）
- * v0.1.1：只取 .entry-content 正文图，排除 Hot Topics 推荐；
- * 分页仅认 /slug/N/；优先按标题 photos 数 + 文件名序号展开全图。
+ * v0.1.3：筛选对齐 hub.pixibb.com 六大分类；
+ * 其余解析逻辑保持原版（正文图 / 序号展开 / 排除侧栏）。
  */
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.2',
+  version: '0.1.3',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
   language: 'en',
   color: '#C44DFF',
-  description: 'PixiBB Cosplay：完整翻页/序号展开取图，排除侧栏推荐',
-  homepage: 'https://cosplay.pixibb.com/home2/',
+  description: 'PixiBB：角色扮演 / 性感女孩 / 欧洲女孩 / 几乎真实 / 动漫 / 卡通女孩，完整翻页取图',
+  homepage: 'https://hub.pixibb.com/',
   domains: [
     'cosplay.pixibb.com',
     'hub.pixibb.com',
     'sexy.pixibb.com',
     'pixibb.com',
+    'www.pixieugirls.com',
+    'pixieugirls.com',
     'wpmedia001.pixibb.com',
     'imgx001.pixibb.com',
     'imgx002.pixibb.com',
@@ -27,24 +29,89 @@ Park.register({
   ],
   linkPatterns: [
     'cosplay\\.pixibb\\.com/([^/?#]+)/?',
+    'sexy\\.pixibb\\.com/([^/?#]+)/?',
     'hub\\.pixibb\\.com/([^/?#]+)/?',
+    'pixieugirls\\.com/([^/?#]+)/?',
   ],
-  idPattern: '^[\\w\\-]{2,200}$',
+  idPattern: '^[\\w.\\-]{2,240}$',
   imageHeaders: {
-    Referer: 'https://cosplay.pixibb.com/',
+    Referer: 'https://hub.pixibb.com/',
   },
   network: { mode: 'auto', vpnHint: true },
+  imageNetwork: {
+    mode: 'browser',
+    domains: [
+      'imgx001.pixibb.com',
+      'imgx002.pixibb.com',
+      'imgx003.pixibb.com',
+      'wpmedia001.pixibb.com',
+      'pixibb.com',
+      'pixieugirls.com',
+    ],
+  },
+
+  // 对齐 hub.pixibb.com 首页六大分类
   defaultFeed: 'cosplay',
   feeds: [
-    { key: 'cosplay', label: 'Cosplay' },
-    { key: 'albums', label: '全部图集' },
+    { key: 'cosplay', label: '角色扮演' },
+    { key: 'sexy', label: '性感女孩' },
+    { key: 'eu', label: '欧洲女孩' },
+    { key: 'almost-real', label: '几乎是真实的' },
+    { key: 'anime', label: '动漫' },
+    { key: 'toon', label: '卡通女孩' },
   ],
   searchHint: '角色、Coser、作品名',
+
+  // feed → 列表首页 / 分页模板
+  _FEED: {
+    cosplay: {
+      home: 'https://cosplay.pixibb.com/home2/',
+      page: (n) =>
+        n <= 1
+          ? 'https://cosplay.pixibb.com/albums/'
+          : `https://cosplay.pixibb.com/albums/page/${n}/`,
+    },
+    sexy: {
+      home: 'https://sexy.pixibb.com/home1/',
+      page: (n) =>
+        n <= 1
+          ? 'https://sexy.pixibb.com/albums/'
+          : `https://sexy.pixibb.com/albums/page/${n}/`,
+    },
+    eu: {
+      home: 'https://www.pixieugirls.com/albums/',
+      page: (n) =>
+        n <= 1
+          ? 'https://www.pixieugirls.com/albums/'
+          : `https://www.pixieugirls.com/albums/page/${n}/`,
+    },
+    'almost-real': {
+      home: 'https://hub.pixibb.com/category/almost-real/',
+      page: (n) =>
+        n <= 1
+          ? 'https://hub.pixibb.com/category/almost-real/'
+          : `https://hub.pixibb.com/category/almost-real/page/${n}/`,
+    },
+    anime: {
+      home: 'https://hub.pixibb.com/category/anime/',
+      page: (n) =>
+        n <= 1
+          ? 'https://hub.pixibb.com/category/anime/'
+          : `https://hub.pixibb.com/category/anime/page/${n}/`,
+    },
+    toon: {
+      home: 'https://hub.pixibb.com/category/toon-girls/',
+      page: (n) =>
+        n <= 1
+          ? 'https://hub.pixibb.com/category/toon-girls/'
+          : `https://hub.pixibb.com/category/toon-girls/page/${n}/`,
+    },
+  },
 
   _abs(base, path) {
     if (!path) return '';
     try {
-      const u = new URL(String(path), base || 'https://cosplay.pixibb.com/');
+      const u = new URL(String(path), base || 'https://hub.pixibb.com/');
       if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
       return u.href;
     } catch (_) {
@@ -73,7 +140,6 @@ Park.register({
       .trim();
   },
 
-  /** 从标题解析照片数，如 (85 photos + 1 video) */
   _photoCountFromText(text) {
     const m = String(text || '').match(/\((\d+)\s*photos?\b/i);
     return m ? Number(m[1]) : 0;
@@ -86,6 +152,7 @@ Park.register({
       [
         'home', 'home1', 'home2', 'albums', 'models', 'videos', 'premium',
         'category', 'tag', 'page', 'feed', 'wp-json', 'search', 'coser',
+        'model', 'author',
       ].includes(s)
     ) {
       return false;
@@ -93,23 +160,37 @@ Park.register({
     return /^[\w\-]{2,200}$/.test(s);
   },
 
+  /**
+   * 从列表页提取作品。id 形如 host/slug，便于详情定位子域。
+   */
   _listFromDoc(doc, pageUrl) {
     const items = [];
     const seen = new Set();
 
-    for (const a of doc.querySelectorAll('a[href*="pixibb.com/"]')) {
+    for (const a of doc.querySelectorAll('a[href]')) {
       const href = a.getAttribute('href') || '';
+      let host = '';
       let slug = '';
       try {
         const u = new URL(href, pageUrl);
-        if (!u.hostname.endsWith('pixibb.com')) continue;
+        const h = u.hostname.replace(/^www\./, '');
+        if (
+          !h.endsWith('pixibb.com') &&
+          !h.endsWith('pixieugirls.com')
+        ) {
+          continue;
+        }
         const parts = u.pathname.split('/').filter(Boolean);
+        // 只认单层 slug：/slug/ 或 /slug
         if (parts.length !== 1) continue;
         slug = decodeURIComponent(parts[0]);
+        host = h;
       } catch (_) {
         continue;
       }
-      if (!this._isWorkSlug(slug) || seen.has(slug)) continue;
+      if (!this._isWorkSlug(slug)) continue;
+      const id = `${host}/${slug}`;
+      if (seen.has(id)) continue;
 
       let title = '';
       const img = a.querySelector('img') || a.parentElement?.querySelector?.('img');
@@ -132,9 +213,9 @@ Park.register({
         (img && img.getAttribute('alt')) || Park.html.text(a) || ''
       );
 
-      seen.add(slug);
+      seen.add(id);
       items.push({
-        id: slug,
+        id,
         title,
         cover: cover || undefined,
         mediaKind: 'comic',
@@ -152,14 +233,12 @@ Park.register({
     );
   },
 
-  /**
-   * 只从正文 .entry-content 取图，排除侧栏 Hot Topics / 相关推荐
-   */
   _entryImages(doc) {
     const root =
       doc.querySelector('.entry-content') ||
       doc.querySelector('.post-content') ||
-      doc.querySelector('article .post-details');
+      doc.querySelector('article .post-details') ||
+      doc.querySelector('article');
     if (!root) return [];
 
     const urls = [];
@@ -173,8 +252,8 @@ Park.register({
         '';
       u = String(u).trim().replace(/&amp;/g, '&').split('?')[0];
       if (!/^https?:\/\//i.test(u)) continue;
-      // 正文大图在 imgx CDN；不要侧栏 wpmedia 封面混入
-      if (!/imgx\d*\.pixibb\.com/i.test(u)) continue;
+      // 正文大图在 imgx CDN；排除侧栏 wpmedia 封面混入
+      if (!/imgx\d*\.pixibb\.com/i.test(u) && !/pixieugirls\.com/i.test(u)) continue;
       if (!/\.(jpe?g|png|webp)$/i.test(u)) continue;
       if (/\/logo|banner|avatar/i.test(u)) continue;
       if (seen.has(u)) continue;
@@ -191,7 +270,6 @@ Park.register({
     return urls;
   },
 
-  /** 仅从本图集 /slug/N/ 链接取最大页码（忽略站内其它数字） */
   _maxPage(doc, slug) {
     let max = 1;
     const esc = slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -201,7 +279,6 @@ Park.register({
       const m = href.match(re);
       if (m) max = Math.max(max, Number(m[1]) || 1);
     }
-    // 也看 page-numbers 文本，但必须 href 含本 slug
     for (const a of doc.querySelectorAll('a.page-numbers[href]')) {
       const href = a.getAttribute('href') || '';
       if (!href.includes('/' + slug + '/')) continue;
@@ -211,14 +288,9 @@ Park.register({
     return Math.min(Math.max(max, 1), 100);
   },
 
-  /**
-   * 若正文图是 …-1.jpg …-10.jpg 这种连续序号，且标题有总张数，
-   * 则直接展开 1..N，避免逐页抓取且不会混入推荐图。
-   */
-    _expandSequential(sampleUrls, totalPhotos) {
+  _expandSequential(sampleUrls, totalPhotos) {
     if (!sampleUrls.length || totalPhotos < 2) return null;
 
-    // 找带 -数字.ext 的样本
     let base = null;
     let ext = 'jpg';
     let maxSeen = 0;
@@ -245,8 +317,22 @@ Park.register({
     return out;
   },
 
-  async _collectAllImages(slug) {
-    const base = `https://cosplay.pixibb.com/${encodeURIComponent(slug)}/`;
+  /** 解析 id → { host, slug } */
+  _parseId(id) {
+    id = String(id || '').replace(/^\/+|\/+$/g, '');
+    // host/slug
+    const m = /^(?:https?:\/\/)?((?:[\w-]+\.)?(?:pixibb|pixieugirls)\.com)\/([^/?#]+)/i.exec(id);
+    if (m) return { host: m[1].replace(/^www\./, ''), slug: m[2] };
+    // 纯 slug：默认 cosplay
+    if (this._isWorkSlug(id)) return { host: 'cosplay.pixibb.com', slug: id };
+    return null;
+  },
+
+  async _collectAllImages(id) {
+    const parsed = this._parseId(id);
+    if (!parsed) throw Park.error('NOT_FOUND', '无效图集 ID');
+    const { host, slug } = parsed;
+    const base = `https://${host}/${encodeURIComponent(slug)}/`;
     const first = await this._doc(base);
 
     const h1 =
@@ -259,7 +345,6 @@ Park.register({
 
     const page1 = this._entryImages(first.doc);
 
-    // 优先：按标题张数 + 序号规则展开
     const expanded = this._expandSequential(page1, totalPhotos);
     if (expanded && expanded.length >= page1.length) {
       return {
@@ -270,10 +355,11 @@ Park.register({
         rawTitle,
         totalPhotos,
         maxPage: this._maxPage(first.doc, slug),
+        host,
+        slug,
       };
     }
 
-    // 回退：按 /slug/N/ 翻页，每页只取 entry-content
     const maxPage = this._maxPage(first.doc, slug);
     const all = [...page1];
     const seen = new Set(page1);
@@ -316,6 +402,8 @@ Park.register({
       rawTitle,
       totalPhotos,
       maxPage,
+      host,
+      slug,
     };
   },
 
@@ -344,19 +432,9 @@ Park.register({
 
   async feed(key, { page = 1 } = {}) {
     page = Math.max(1, Math.floor(Number(page)) || 1);
-    let url;
-    if (key === 'albums') {
-      url =
-        page === 1
-          ? 'https://cosplay.pixibb.com/albums/'
-          : `https://cosplay.pixibb.com/albums/page/${page}/`;
-    } else {
-      url =
-        page === 1
-          ? 'https://cosplay.pixibb.com/home2/'
-          : `https://cosplay.pixibb.com/albums/page/${page}/`;
-    }
-
+    const conf = this._FEED[key] || this._FEED.cosplay;
+    // 第 1 页优先用 home（最新流），其余用 albums/category 分页
+    const url = page === 1 && conf.home ? conf.home : conf.page(page);
     const { doc, url: finalUrl } = await this._doc(url);
     const items = this._listFromDoc(doc, finalUrl);
     return {
@@ -372,10 +450,11 @@ Park.register({
     if (!keyword) return { items: [], page, hasNext: false };
 
     const q = encodeURIComponent(keyword);
+    // 全站搜索走 hub
     const url =
       page === 1
-        ? `https://cosplay.pixibb.com/?s=${q}`
-        : `https://cosplay.pixibb.com/page/${page}/?s=${q}`;
+        ? `https://hub.pixibb.com/?s=${q}`
+        : `https://hub.pixibb.com/page/${page}/?s=${q}`;
 
     const { doc, url: finalUrl } = await this._doc(url);
     const items = this._listFromDoc(doc, finalUrl);
@@ -387,19 +466,14 @@ Park.register({
   },
 
   async detail(id) {
-    id = String(id || '').replace(/^\/+|\/+$/g, '');
-    const m = /(?:cosplay\.)?pixibb\.com\/([^/]+)/i.exec(id);
-    if (m) id = m[1];
-    if (!this._isWorkSlug(id)) throw Park.error('NOT_FOUND', '无效图集 ID');
-
-    const { images, firstDoc, firstUrl, firstBody, rawTitle, totalPhotos, maxPage } =
+    const { images, firstDoc, firstUrl, firstBody, rawTitle, totalPhotos, maxPage, host, slug } =
       await this._collectAllImages(id);
 
     if (!images.length) {
       throw Park.error('PARSE', '未解析到正文图片（可能是纯视频或需会员）');
     }
 
-    const title = this._cleanTitle(rawTitle) || id;
+    const title = this._cleanTitle(rawTitle) || slug;
     const cover =
       firstDoc.querySelector('meta[property="og:image"]')?.getAttribute('content') ||
       images[0];
@@ -424,7 +498,7 @@ Park.register({
     if (tagGroup.tags.length) tags.push(tagGroup);
 
     return {
-      id,
+      id: `${host}/${slug}`,
       title,
       cover: cover || images[0],
       url: firstUrl,
@@ -439,23 +513,14 @@ Park.register({
   },
 
   async chapter(id) {
-    id = String(id || '').replace(/^\/+|\/+$/g, '');
-    const m = /(?:cosplay\.)?pixibb\.com\/([^/]+)/i.exec(id);
-    if (m) id = m[1];
-    if (!this._isWorkSlug(id)) throw Park.error('NOT_FOUND', '无效图集 ID');
-
     const { images } = await this._collectAllImages(id);
     if (!images.length) throw Park.error('PARSE', '图集图片为空');
-
     return {
       pages: images.map((url) => ({ url })),
     };
   },
 
   async thumbnails(id) {
-    id = String(id || '').replace(/^\/+|\/+$/g, '');
-    const m = /(?:cosplay\.)?pixibb\.com\/([^/]+)/i.exec(id);
-    if (m) id = m[1];
     const { images } = await this._collectAllImages(id);
     return { thumbnails: images, hasNext: false };
   },

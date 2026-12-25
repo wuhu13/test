@@ -3,16 +3,15 @@
   "apiVersion": 2,
   "sources": [
     {
-  "key": "pixibb-cosplay",
-  "name": "PixiBB Cosplay",
-  "version": "0.1.2",
-  "minAppVersion": "0.15.0",
-  "type": "comic",
-  "category": "gallery",
-  "description": "PixiBB Cosplay：按原站序号/分页取全图，排除侧栏推荐",
-  "file": "pixibb-cosplay.js",
-  "apiVersion": 2,
-  "sha256": "7de66494284a6890b300d2cf7c9c8b4d300928aab0bbc78db4807018e08a569c"
+      "key": "pixibb-cosplay",
+      "name": "PixiBB Cosplay",
+      "version": "0.1.3",
+      "minAppVersion": "0.15.0",
+      "type": "comic",
+      "category": "gallery",
+      "description": "PixiBB：角色扮演 / 性感女孩 / 欧洲女孩 / 几乎真实 / 动漫 / 卡通女孩",
+      "file": "pixibb-cosplay.js",
+      "apiVersion": 2
     }
   ]
 }

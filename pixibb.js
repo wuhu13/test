@@ -5,13 +5,13 @@
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.11',
+  version: '0.1.12',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
   language: 'en',
   color: '#C44DFF',
-  description: 'PixiBB：角色扮演 / 性感 / 欧洲 / 模型 / 视频 / 热门游戏 / 未分类等，完整取图',
+  description: 'PixiBB：角色扮演 / 性感 / 欧洲 / 模型 / 视频 / 未分类等，完整取图',
   homepage: 'https://hub.pixibb.com/',
   domains: [
     'cosplay.pixibb.com',
@@ -108,7 +108,6 @@ Park.register({
     { key: 'models', label: '模型' },
     { key: 'videos', label: '视频' },
     { key: 'almost-real', label: '几乎是真实的' },
-    { key: 'hot-games', label: '热门游戏' },
     { key: 'toon', label: '卡通女孩' },
     { key: 'uncategorized', label: '未分类' },
     { key: 'ai-lookbook', label: 'AI Lookbook' },
@@ -383,26 +382,28 @@ Park.register({
     const items = [];
     const seen = new Set();
 
-    // 优先：标准文章卡片
-    const cards = doc.querySelectorAll(
-      'article, .post, .post-item, .entry, .blog-item, .grid-item, .portfolio-item'
-    );
-    const anchors = [];
-    if (cards.length) {
-      for (const card of cards) {
-        const a =
-          card.querySelector('a[href*="pixibb.com/"], a[href*="pixieugirls.com/"]') ||
-          card.querySelector('a[href]');
-        if (a) anchors.push(a);
-      }
+    // 只从文章卡片取，避免页脚 Recent / 侧栏污染分类
+    const roots = [];
+    for (const sel of [
+      'article.post',
+      'article',
+      '.post-item',
+      '.blog-post-wrap',
+      '.post-details',
+      '.grid-item',
+      '.entry',
+    ]) {
+      for (const el of doc.querySelectorAll(sel)) roots.push(el);
     }
-    // 回退：全页链接
+    const scope = roots.length ? roots : [doc];
+
+    const anchors = [];
+    for (const root of scope) {
+      for (const a of root.querySelectorAll('a[href]')) anchors.push(a);
+    }
+    // 无卡片结构时退回全页（兼容旧主题）
     if (!anchors.length) {
-      for (const a of doc.querySelectorAll(
-        'a[href*="pixibb.com/"], a[href*="pixieugirls.com/"]'
-      )) {
-        anchors.push(a);
-      }
+      for (const a of doc.querySelectorAll('a[href]')) anchors.push(a);
     }
 
     for (const a of anchors) {
@@ -661,30 +662,33 @@ Park.register({
 
     let page1 = this._entryImages(first.doc, first.body);
 
-    // 动漫 / AI 大图集：正文可能为空，走 gallery API
     if (page1.length < 2) {
       const apiImgs = await this._galleryApiImages(first.doc, first.url);
       if (apiImgs.length) page1 = apiImgs;
     }
 
-    // 正文/API 样本再按序号展开
-    const expanded = this._expandSequential(page1, totalPhotos);
-    if (expanded && expanded.length >= Math.max(page1.length, 2)) {
-      return {
-        images: expanded,
-        firstDoc: first.doc,
-        firstUrl: first.url,
-        firstBody: first.body,
-        rawTitle,
-        totalPhotos,
-        maxPage: this._maxPage(first.doc, slug),
-        host,
-        slug,
-      };
+    const maxPage = this._maxPage(first.doc, slug);
+
+    // 多页图集：优先翻页抓真实 URL（序号展开可能 404）
+    // 单页且标题声明张数：再尝试序号展开
+    if (maxPage <= 1) {
+      const expanded = this._expandSequential(page1, totalPhotos);
+      if (expanded && expanded.length >= Math.max(page1.length, 2)) {
+        return {
+          images: expanded,
+          firstDoc: first.doc,
+          firstUrl: first.url,
+          firstBody: first.body,
+          rawTitle,
+          totalPhotos,
+          maxPage,
+          host,
+          slug,
+        };
+      }
     }
 
-    // API 已返回完整列表时直接用
-    if (page1.length >= Math.max(totalPhotos, 5)) {
+    if (page1.length >= Math.max(totalPhotos, 8) && maxPage <= 1) {
       return {
         images: page1,
         firstDoc: first.doc,
@@ -692,13 +696,11 @@ Park.register({
         firstBody: first.body,
         rawTitle,
         totalPhotos,
-        maxPage: this._maxPage(first.doc, slug),
+        maxPage,
         host,
         slug,
       };
     }
-
-    const maxPage = this._maxPage(first.doc, slug);
     const all = [...page1];
     const seen = new Set(page1);
 
@@ -909,17 +911,7 @@ Park.register({
   },
 
   _pageItems(images, refererHost) {
-    const ref = refererHost
-      ? `https://${String(refererHost).replace(/^www\./, '')}/`
-      : 'https://cosplay.pixibb.com/';
-    return images.map((url) => ({
-      url,
-      headers: {
-        Referer: ref,
-        'User-Agent':
-          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
-      },
-    }));
+    return images.map((url) => ({ url: String(url) }));
   },
 
   async chapter(id, chapterId) {

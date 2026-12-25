@@ -5,13 +5,13 @@
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.10',
+  version: '0.1.11',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
   language: 'en',
   color: '#C44DFF',
-  description: 'PixiBB：角色扮演 / 性感 / 欧洲 / 模型 / 专辑 / 视频 / 动漫等，完整翻页取图',
+  description: 'PixiBB：角色扮演 / 性感 / 欧洲 / 模型 / 视频 / 热门游戏 / 未分类等，完整取图',
   homepage: 'https://hub.pixibb.com/',
   domains: [
     'cosplay.pixibb.com',
@@ -50,6 +50,11 @@ Park.register({
   network: { mode: 'auto', vpnHint: true },
   imageNetwork: {
     mode: 'browser',
+    headers: {
+      Referer: 'https://cosplay.pixibb.com/',
+      'User-Agent':
+        'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+    },
     domains: [
       'imgx001.pixibb.com',
       'imgx002.pixibb.com',
@@ -61,6 +66,26 @@ Park.register({
       'imgx008.pixibb.com',
       'imgx009.pixibb.com',
       'imgx010.pixibb.com',
+      'imgx011.pixibb.com',
+      'imgx012.pixibb.com',
+      'imgx013.pixibb.com',
+      'imgx014.pixibb.com',
+      'imgx015.pixibb.com',
+      'imgx016.pixibb.com',
+      'imgx017.pixibb.com',
+      'imgx018.pixibb.com',
+      'imgx019.pixibb.com',
+      'imgx020.pixibb.com',
+      'imgx021.pixibb.com',
+      'imgx022.pixibb.com',
+      'imgx023.pixibb.com',
+      'imgx024.pixibb.com',
+      'imgx025.pixibb.com',
+      'imgx026.pixibb.com',
+      'imgx027.pixibb.com',
+      'imgx028.pixibb.com',
+      'imgx029.pixibb.com',
+      'imgx030.pixibb.com',
       'images01.pixibb.com',
       'images02.pixibb.com',
       'images03.pixibb.com',
@@ -69,7 +94,9 @@ Park.register({
       'pixibb.com',
       'cosplay.pixibb.com',
       'sexy.pixibb.com',
+      'hub.pixibb.com',
       'pixieugirls.com',
+      'www.pixieugirls.com',
     ],
   },
 
@@ -80,10 +107,11 @@ Park.register({
     { key: 'eu', label: '欧洲女孩' },
     { key: 'models', label: '模型' },
     { key: 'videos', label: '视频' },
-    { key: 'anime', label: '动漫' },
     { key: 'almost-real', label: '几乎是真实的' },
-    { key: 'ai-lookbook', label: 'AI Lookbook' },
+    { key: 'hot-games', label: '热门游戏' },
     { key: 'toon', label: '卡通女孩' },
+    { key: 'uncategorized', label: '未分类' },
+    { key: 'ai-lookbook', label: 'AI Lookbook' },
   ],
   searchHint: '角色、Coser、作品名',
 
@@ -190,7 +218,10 @@ Park.register({
   },
 
   _photoCountFromText(text) {
-    const m = String(text || '').match(/\((\d+)\s*photos?\b/i);
+    const s = String(text || '');
+    const m =
+      s.match(/\((\d+)\s*photos?(?:\s*\+\s*\d+\s*videos?)?\)/i) ||
+      s.match(/(\d+)\s*photos?\b/i);
     return m ? Number(m[1]) : 0;
   },
 
@@ -877,22 +908,45 @@ Park.register({
     };
   },
 
+  _pageItems(images, refererHost) {
+    const ref = refererHost
+      ? `https://${String(refererHost).replace(/^www\./, '')}/`
+      : 'https://cosplay.pixibb.com/';
+    return images.map((url) => ({
+      url,
+      headers: {
+        Referer: ref,
+        'User-Agent':
+          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+      },
+    }));
+  },
+
   async chapter(id, chapterId) {
-    // 模型主页进入：id=model:xxx, chapterId=host/slug
-    let workId = String(id || '');
-    const ch = chapterId != null && chapterId !== '' ? String(chapterId) : '';
+    // 兼容：chapter(modelId, albumId) / chapter(albumId) / chapter({id})
+    let workId = id;
+    let ch = chapterId;
+    if (workId && typeof workId === 'object') {
+      ch = workId.chapterId || workId.chapter || ch;
+      workId = workId.id || workId.workId || '';
+    }
+    if (ch && typeof ch === 'object') {
+      ch = ch.id || ch.chapterId || '';
+    }
+    workId = String(workId || '');
+    ch = ch != null && ch !== '' ? String(ch) : '';
+
     if (workId.startsWith('model:') && ch) {
       workId = ch;
-    }
-    // 有的客户端把章节 id 直接当第一个参数
-    if (workId.startsWith('model:') && !ch) {
+    } else if (workId.startsWith('model:') && !ch) {
       throw Park.error('PARSE', '请选择具体图集章节');
     }
-    const { images } = await this._collectAllImages(workId);
+
+    const { images, host } = await this._collectAllImages(workId);
     if (!images.length) throw Park.error('PARSE', '图集图片为空');
     return {
       id: workId,
-      pages: images.map((url) => ({ url })),
+      pages: this._pageItems(images, host),
     };
   },
 

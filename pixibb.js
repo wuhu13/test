@@ -5,7 +5,7 @@
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.5',
+  version: '0.1.6',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
@@ -164,15 +164,25 @@ Park.register({
   _isJunkTitle(title) {
     const t = String(title || '').trim();
     if (!t || t.length < 2) return true;
-    // 分类入口 / 栏目广告（如「欧盟女孩新品」）
+    // 分类入口 / 站点 Logo / 栏目广告
     if (
       /^(欧盟|欧洲|性感|角色扮演|卡通|几乎是真实|动漫)?(女孩)?(新品)?$/i.test(t) ||
       /^(View All|Cosplay|Sexy Girls|Eu Girls|Eu Girls New|Toon Girls|Almost Real|Anime|Albums)$/i.test(t) ||
-      /^(欧盟女孩|欧洲女孩|性感女孩)(新品)?$/i.test(t)
+      /^(欧盟女孩|欧洲女孩|性感女孩)(新品)?$/i.test(t) ||
+      /^(皮西BB|PixiBB|PixiEugirls|Pixi Eu Girls|Logo)$/i.test(t)
     ) {
       return true;
     }
     if (/新品$/.test(t) && t.length <= 12) return true;
+    return false;
+  },
+
+  _isJunkCover(url) {
+    const u = String(url || '').toLowerCase();
+    if (!u) return true;
+    // 站点 Logo / 品牌图，不是图集封面
+    if (/pixieugirls.*logo|logo.*pixieugirls|\/logo\.|brand[-_]?logo|site[-_]?logo/i.test(u)) return true;
+    if (/pixieugirls\.com\/(?:wp-content\/)?(?:uploads\/)?.*logo/i.test(u)) return true;
     return false;
   },
 
@@ -245,8 +255,8 @@ Park.register({
           '';
         cover = this._abs(pageUrl, cover);
       }
-      // 无封面的条目多为分类入口 / 文本链，丢弃
-      if (!cover) continue;
+      // 无封面 / Logo 封面 = 分类入口或站点品牌卡
+      if (!cover || this._isJunkCover(cover)) continue;
 
       const pagesHint = this._photoCountFromText(
         (img && img.getAttribute('alt')) || Park.html.text(a) || title

@@ -1,0 +1,12 @@
+{
+  "key": "alicesw_novel",
+  "name": "爱丽丝书屋",
+  "version": "1.0.0",
+  "minAppVersion": "0.9.2",
+  "type": "novel",
+  "category": "novel",
+  "homepage": "https://www.alicesw.com/",
+  "domains": ["alicesw.com"],
+  "entry": "alicesw.js",
+  "description": "爱丽丝书屋小说阅读插件（授权接入）"
+}

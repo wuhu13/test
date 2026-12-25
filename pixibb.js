@@ -5,7 +5,7 @@
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.6',
+  version: '0.1.7',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
@@ -24,6 +24,9 @@ Park.register({
     'imgx001.pixibb.com',
     'imgx002.pixibb.com',
     'imgx003.pixibb.com',
+    'images01.pixibb.com',
+    'images02.pixibb.com',
+    'images03.pixibb.com',
     'new.pixibb.com',
   ],
   linkPatterns: [
@@ -43,6 +46,9 @@ Park.register({
       'imgx001.pixibb.com',
       'imgx002.pixibb.com',
       'imgx003.pixibb.com',
+      'images01.pixibb.com',
+      'images02.pixibb.com',
+      'images03.pixibb.com',
       'wpmedia001.pixibb.com',
       'pixibb.com',
       'pixieugirls.com',
@@ -301,9 +307,16 @@ Park.register({
         '';
       u = String(u).trim().replace(/&amp;/g, '&').split('?')[0];
       if (!/^https?:\/\//i.test(u)) continue;
-      if (!/imgx\d*\.pixibb\.com/i.test(u) && !/pixieugirls\.com/i.test(u)) continue;
+      // 正文图：imgx* / images0* / pixieugirls；排除站点杂图
+      if (
+        !/imgx\d*\.pixibb\.com/i.test(u) &&
+        !/images0\d*\.pixibb\.com/i.test(u) &&
+        !/pixieugirls\.com/i.test(u)
+      ) {
+        continue;
+      }
       if (!/\.(jpe?g|png|webp)$/i.test(u)) continue;
-      if (/\/logo|banner|avatar/i.test(u)) continue;
+      if (/\/logo|banner|avatar|favicon|cropped-/i.test(u)) continue;
       if (seen.has(u)) continue;
       seen.add(u);
       urls.push(u);
@@ -345,26 +358,75 @@ Park.register({
     let padLen = 0;
 
     for (const u of sampleUrls) {
+      // imgx: path-1.jpg  /  images02: path-001.jpg 或 path-COM-001.jpg
       const m = u.match(
-        /^(https:\/\/imgx\d*\.pixibb\.com\/.+)-(\d+)\.(jpe?g|png|webp)$/i
+        /^(https:\/\/(?:imgx\d*|images0\d*)\.pixibb\.com\/.+?)-(\d+)\.(jpe?g|png|webp)$/i
       );
       if (!m) continue;
       base = m[1];
       const numStr = m[2];
       maxSeen = Math.max(maxSeen, Number(numStr));
-      if (numStr.length > 1 && numStr.startsWith('0')) {
-        padLen = Math.max(padLen, numStr.length);
-      }
+      padLen = Math.max(padLen, numStr.length);
       ext = m[3];
     }
     if (!base || maxSeen < 1) return null;
 
     const out = [];
     for (let i = 1; i <= totalPhotos; i++) {
-      const seq = padLen > 0 ? String(i).padStart(padLen, '0') : String(i);
+      const seq = padLen > 1 ? String(i).padStart(padLen, '0') : String(i);
       out.push(`${base}-${seq}.${ext}`);
     }
     return out;
+  },
+
+  /** 从页面 galleryModeData 调 API 拉全图（动漫/AI 大图集常用） */
+  async _galleryApiImages(doc, pageUrl) {
+    try {
+      const html = typeof doc === 'string' ? doc : '';
+      // 优先从 body 脚本变量解析；Park.html 文档用属性扫描
+      let postId = '';
+      let apiUrl = '';
+      let nonce = '';
+      const scripts = (doc.querySelectorAll && doc.querySelectorAll('script')) || [];
+      for (const s of scripts) {
+        const t = s.textContent || s.innerText || '';
+        const m = t.match(/galleryModeData\s*=\s*(\{[^;]+\})/);
+        if (!m) continue;
+        try {
+          const data = JSON.parse(m[1].replace(/(\w+):/g, '"$1":').replace(/'/g, '"'));
+          postId = String(data.postId || '');
+          apiUrl = String(data.apiUrl || '');
+          nonce = String(data.nonce || '');
+        } catch (_) {
+          const idm = m[1].match(/postId["']?\s*:\s*["']?(\d+)/);
+          const um = m[1].match(/apiUrl["']?\s*:\s*["']([^"']+)/);
+          const nm = m[1].match(/nonce["']?\s*:\s*["']([^"']+)/);
+          if (idm) postId = idm[1];
+          if (um) apiUrl = um[1];
+          if (nm) nonce = nm[1];
+        }
+        if (postId) break;
+      }
+      if (!postId || !apiUrl) return [];
+      const endpoint = apiUrl.endsWith('/') ? apiUrl + postId : apiUrl + '/' + postId;
+      const res = await this.http.get(endpoint, {
+        headers: nonce ? { 'X-WP-Nonce': nonce } : {},
+      });
+      if (!res.ok) return [];
+      let data;
+      try {
+        data = typeof res.json === 'function' ? res.json() : JSON.parse(res.body || '{}');
+      } catch (_) {
+        return [];
+      }
+      const list = (data && (data.images || data.data || data)) || [];
+      if (!Array.isArray(list)) return [];
+      return list
+        .map((x) => (typeof x === 'string' ? x : x && x.url))
+        .filter((u) => /^https?:\/\//i.test(u) && /\.(jpe?g|png|webp)(\?|$)/i.test(u));
+    } catch (_) {
+      return [];
+    }
   },
 
   _parseId(id) {
@@ -393,12 +455,34 @@ Park.register({
       : '';
     const totalPhotos = this._photoCountFromText(rawTitle);
 
-    const page1 = this._entryImages(first.doc);
+    let page1 = this._entryImages(first.doc);
 
+    // 动漫 / AI 大图集：正文可能为空，走 gallery API
+    if (page1.length < 2) {
+      const apiImgs = await this._galleryApiImages(first.doc, first.url);
+      if (apiImgs.length) page1 = apiImgs;
+    }
+
+    // 正文/API 样本再按序号展开
     const expanded = this._expandSequential(page1, totalPhotos);
-    if (expanded && expanded.length >= page1.length) {
+    if (expanded && expanded.length >= Math.max(page1.length, 2)) {
       return {
         images: expanded,
+        firstDoc: first.doc,
+        firstUrl: first.url,
+        firstBody: first.body,
+        rawTitle,
+        totalPhotos,
+        maxPage: this._maxPage(first.doc, slug),
+        host,
+        slug,
+      };
+    }
+
+    // API 已返回完整列表时直接用
+    if (page1.length >= Math.max(totalPhotos, 5)) {
+      return {
+        images: page1,
         firstDoc: first.doc,
         firstUrl: first.url,
         firstBody: first.body,

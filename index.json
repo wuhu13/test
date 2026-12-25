@@ -5,12 +5,12 @@
     {
       "key": "mzt",
       "name": "妹子图",
-      "version": "0.0.1",
+      "version": "0.0.2",
       "minAppVersion": "0.13.6",
       "type": "comic",
       "category": "gallery",
       "file": "mzt.js",
-      "description": "妹子图写真图集（XIUREN / 微密圈 / Cosplay 等），支持最新、搜索与整套原图"
+      "description": "妹子图写真图集（XIUREN / 微密圈 / Cosplay 等），标签筛选对齐官网，支持搜索与整套原图"
     }
   ]
 }

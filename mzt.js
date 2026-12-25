@@ -1,13 +1,24 @@
 /**
  * HentaiPark 插件 - 妹子图 (mzt.111404.xyz)
  * key: mzt
- * 能力：最新 / 最早 / 搜索 / 标签 / 整套原图阅读
+ * 能力：标签筛选（对齐官网） / 搜索 / 整套原图阅读
  */
 (function () {
   'use strict';
 
   const BASE = 'https://mzt.111404.xyz';
   const PAGE_SIZE = 12;
+
+  // 与官网顶部筛选对齐
+  const FEEDS = [
+    { key: 'all', label: '全部', q: '' },
+    { key: 'xiuren', label: 'XIUREN', q: 'XIUREN' },
+    { key: 'weimi', label: '微密圈', q: '微密圈' },
+    { key: 'cosplay', label: 'Cosplay', q: 'Cosplay' },
+    { key: 'yuzijiang', label: '鱼子酱', q: '鱼子酱' },
+    { key: 'chunmomo', label: '蠢沫沫', q: '蠢沫沫' },
+    { key: 'yangchenchen', label: '杨晨晨', q: '杨晨晨' },
+  ];
 
   function pageNumber(v) {
     return Math.max(1, Math.floor(Number(v) || 1));
@@ -59,15 +70,20 @@
     return data.item;
   }
 
+  function feedQuery(key) {
+    const f = FEEDS.find((x) => x.key === key) || FEEDS[0];
+    return f.q || '';
+  }
+
   Park.register({
     key: 'mzt',
     name: '妹子图',
-    version: '0.0.1',
+    version: '0.0.2',
     minAppVersion: '0.13.6',
     type: 'comic',
     category: 'gallery',
     color: '#1b61c9',
-    description: '妹子图写真图集（XIUREN / 微密圈 / Cosplay 等），支持最新、搜索与整套原图',
+    description: '妹子图写真图集（XIUREN / 微密圈 / Cosplay 等），标签筛选对齐官网，支持搜索与整套原图',
     homepage: BASE,
     domains: ['mzt.111404.xyz', '111404.xyz', 'postimg.cc', 'i.postimg.cc', 'image.acg.lol'],
     linkPatterns: [
@@ -81,28 +97,21 @@
     network: { mode: 'auto' },
     imageNetwork: { mode: 'browser' },
 
-    defaultFeed: 'newest',
-    feeds: [
-      { key: 'newest', label: '最新收录' },
-      { key: 'oldest', label: '最早收录' },
-      { key: 'name', label: '名称排序' },
-    ],
+    defaultFeed: 'all',
+    feeds: FEEDS.map(({ key, label }) => ({ key, label })),
 
     searchHint: '输入作品名、模特或标签关键词',
 
     async feed(key, { page }) {
       const p = pageNumber(page);
-      const sortMap = {
-        newest: 'newest',
-        oldest: 'oldest',
-        name: 'name',
-      };
-      const sort = sortMap[key] || 'newest';
-      const data = await fetchList(this, {
+      const q = feedQuery(key);
+      const params = {
         page: p,
         pageSize: PAGE_SIZE,
-        sort,
-      });
+        sort: 'newest',
+      };
+      if (q) params.q = q;
+      const data = await fetchList(this, params);
       const items = data.items.map(itemFrom).filter(Boolean);
       return {
         items,

@@ -5,13 +5,13 @@
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.7',
+  version: '0.1.9',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
   language: 'en',
   color: '#C44DFF',
-  description: 'PixiBB：角色扮演 / 性感女孩 / 欧洲女孩 / 几乎真实 / 动漫 / 卡通女孩，完整翻页取图',
+  description: 'PixiBB：角色扮演 / 性感 / 欧洲 / 模型 / 专辑 / 视频 / 动漫等，完整翻页取图',
   homepage: 'https://hub.pixibb.com/',
   domains: [
     'cosplay.pixibb.com',
@@ -35,7 +35,7 @@ Park.register({
     'hub\\.pixibb\\.com/([^/?#]+)/?',
     'pixieugirls\\.com/([^/?#]+)/?',
   ],
-  idPattern: '^[\\w.\\-]{2,240}$',
+  idPattern: '^(?:model:)?[\\w.\\-]{2,240}$',
   imageHeaders: {
     Referer: 'https://hub.pixibb.com/',
   },
@@ -60,9 +60,14 @@ Park.register({
     { key: 'cosplay', label: '角色扮演' },
     { key: 'sexy', label: '性感女孩' },
     { key: 'eu', label: '欧洲女孩' },
-    { key: 'almost-real', label: '几乎是真实的' },
+    { key: 'models', label: '模型' },
+    { key: 'albums', label: '专辑' },
+    { key: 'videos', label: '视频' },
     { key: 'anime', label: '动漫' },
+    { key: 'almost-real', label: '几乎是真实的' },
+    { key: 'ai-lookbook', label: 'AI Lookbook' },
     { key: 'toon', label: '卡通女孩' },
+    { key: 'all', label: '全部图集' },
   ],
   searchHint: '角色、Coser、作品名',
 
@@ -103,6 +108,36 @@ Park.register({
         n <= 1
           ? 'https://hub.pixibb.com/category/toon-girls/'
           : `https://hub.pixibb.com/category/toon-girls/page/${n}/`,
+    },
+    'ai-lookbook': {
+      page: (n) =>
+        n <= 1
+          ? 'https://hub.pixibb.com/category/ai-lookbook/'
+          : `https://hub.pixibb.com/category/ai-lookbook/page/${n}/`,
+    },
+    all: {
+      page: (n) =>
+        n <= 1
+          ? 'https://hub.pixibb.com/albums/'
+          : `https://hub.pixibb.com/albums/page/${n}/`,
+    },
+    albums: {
+      page: (n) =>
+        n <= 1
+          ? 'https://hub.pixibb.com/albums/'
+          : `https://hub.pixibb.com/albums/page/${n}/`,
+    },
+    models: {
+      page: (n) =>
+        n <= 1
+          ? 'https://hub.pixibb.com/models/'
+          : `https://hub.pixibb.com/models/page/${n}/`,
+    },
+    videos: {
+      page: (n) =>
+        n <= 1
+          ? 'https://hub.pixibb.com/videos/'
+          : `https://hub.pixibb.com/videos/page/${n}/`,
     },
   },
 
@@ -190,6 +225,107 @@ Park.register({
     if (/pixieugirls.*logo|logo.*pixieugirls|\/logo\.|brand[-_]?logo|site[-_]?logo/i.test(u)) return true;
     if (/pixieugirls\.com\/(?:wp-content\/)?(?:uploads\/)?.*logo/i.test(u)) return true;
     return false;
+  },
+
+
+  /** 模型列表：hub.pixibb.com/models/ */
+  _listModelsFromDoc(doc, pageUrl) {
+    const items = [];
+    const seen = new Set();
+    for (const a of doc.querySelectorAll('a[href*="/model/"]')) {
+      const href = a.getAttribute('href') || '';
+      let slug = '';
+      try {
+        const u = new URL(href, pageUrl);
+        const m = u.pathname.match(/\/model\/([^/]+)\/?$/);
+        if (!m) continue;
+        slug = decodeURIComponent(m[1]);
+      } catch (_) {
+        continue;
+      }
+      if (!slug || slug.length < 2 || seen.has(slug)) continue;
+      if (['unknown', 'page'].includes(slug.toLowerCase())) continue;
+
+      let title = '';
+      const img =
+        a.querySelector('img') ||
+        a.parentElement?.querySelector?.('img') ||
+        a.closest('article, .post, .post-item, .entry, .col, .grid-item')?.querySelector?.(
+          'img'
+        );
+      if (img) title = img.getAttribute('alt') || '';
+      if (!title) title = Park.html.text(a);
+      title = this._cleanTitle(title) || slug;
+      if (this._isJunkTitle(title)) continue;
+
+      let cover = '';
+      if (img) {
+        cover =
+          img.getAttribute('data-src') ||
+          img.getAttribute('data-lazy-src') ||
+          img.getAttribute('src') ||
+          '';
+        cover = this._abs(pageUrl, cover);
+      }
+
+      seen.add(slug);
+      items.push({
+        id: 'model:' + slug,
+        title,
+        cover: cover || undefined,
+        mediaKind: 'comic',
+      });
+    }
+    return items;
+  },
+
+  /** 从模型主页提取其图集列表（作为章节） */
+  _modelAlbumsFromDoc(doc, pageUrl) {
+    const albums = [];
+    const seen = new Set();
+    for (const a of doc.querySelectorAll('a[href]')) {
+      const href = a.getAttribute('href') || '';
+      let host = '';
+      let slug = '';
+      try {
+        const u = new URL(href, pageUrl);
+        const h = u.hostname.replace(/^www\./, '');
+        if (!h.endsWith('pixibb.com') && !h.endsWith('pixieugirls.com')) continue;
+        const parts = u.pathname.split('/').filter(Boolean);
+        if (parts.length !== 1) continue;
+        slug = decodeURIComponent(parts[0]);
+        host = h;
+      } catch (_) {
+        continue;
+      }
+      if (!this._isWorkSlug(slug)) continue;
+      const id = host + '/' + slug;
+      if (seen.has(id)) continue;
+
+      let title = '';
+      const img =
+        a.querySelector('img') ||
+        a.parentElement?.querySelector?.('img') ||
+        a.closest('article, .post, .post-item')?.querySelector?.('img');
+      if (img) title = img.getAttribute('alt') || '';
+      if (!title) title = Park.html.text(a);
+      title = this._cleanTitle(title);
+      if (!title || this._isJunkTitle(title)) continue;
+
+      let cover = '';
+      if (img) {
+        cover =
+          img.getAttribute('data-src') ||
+          img.getAttribute('data-lazy-src') ||
+          img.getAttribute('src') ||
+          '';
+        cover = this._abs(pageUrl, cover);
+      }
+
+      seen.add(id);
+      albums.push({ id, title, cover: cover || undefined });
+    }
+    return albums;
   },
 
   /**
@@ -288,38 +424,59 @@ Park.register({
     );
   },
 
-  _entryImages(doc) {
-    const root =
-      doc.querySelector('.entry-content') ||
-      doc.querySelector('.post-content') ||
-      doc.querySelector('article .post-details') ||
-      doc.querySelector('article');
-    if (!root) return [];
+  _isGalleryUrl(u) {
+    u = String(u || '').trim().replace(/&amp;/g, '&').split('?')[0];
+    if (!/^https?:\/\//i.test(u)) return '';
+    if (!/\.(jpe?g|png|webp)$/i.test(u)) return '';
+    if (/\/logo|banner|avatar|favicon|cropped-|\/theme/i.test(u)) return '';
+    if (
+      /imgx\d*\.pixibb\.com/i.test(u) ||
+      /images0\d*\.pixibb\.com/i.test(u) ||
+      /(?:^|\.)pixieugirls\.com/i.test(u)
+    ) {
+      return u;
+    }
+    return '';
+  },
 
+  _entryImages(doc, body) {
     const urls = [];
     const seen = new Set();
-
-    for (const img of root.querySelectorAll('img')) {
-      let u =
-        img.getAttribute('data-src') ||
-        img.getAttribute('data-lazy-src') ||
-        img.getAttribute('src') ||
-        '';
-      u = String(u).trim().replace(/&amp;/g, '&').split('?')[0];
-      if (!/^https?:\/\//i.test(u)) continue;
-      // 正文图：imgx* / images0* / pixieugirls；排除站点杂图
-      if (
-        !/imgx\d*\.pixibb\.com/i.test(u) &&
-        !/images0\d*\.pixibb\.com/i.test(u) &&
-        !/pixieugirls\.com/i.test(u)
-      ) {
-        continue;
-      }
-      if (!/\.(jpe?g|png|webp)$/i.test(u)) continue;
-      if (/\/logo|banner|avatar|favicon|cropped-/i.test(u)) continue;
-      if (seen.has(u)) continue;
+    const push = (raw) => {
+      const u = this._isGalleryUrl(raw);
+      if (!u || seen.has(u)) return;
       seen.add(u);
       urls.push(u);
+    };
+
+    const root =
+      (doc &&
+        (doc.querySelector('.entry-content') ||
+          doc.querySelector('.post-content') ||
+          doc.querySelector('article .post-details') ||
+          doc.querySelector('article'))) ||
+      null;
+    if (root) {
+      for (const img of root.querySelectorAll('img')) {
+        push(
+          img.getAttribute('data-src') ||
+            img.getAttribute('data-lazy-src') ||
+            img.getAttribute('data-original') ||
+            img.getAttribute('src') ||
+            ''
+        );
+        const a = img.closest && img.closest('a[href]');
+        if (a) push(a.getAttribute('href') || '');
+      }
+    }
+
+    // 正文 DOM 可能取不到时，直接从 HTML 正则捞图床地址
+    const html = String(body || '');
+    if (html) {
+      const re =
+        /https?:\/\/(?:imgx\d*|images0\d*)\.pixibb\.com\/[^\s"'<>]+\.(?:jpe?g|png|webp)/gi;
+      let m;
+      while ((m = re.exec(html))) push(m[0]);
     }
 
     urls.sort((a, b) => {
@@ -455,7 +612,7 @@ Park.register({
       : '';
     const totalPhotos = this._photoCountFromText(rawTitle);
 
-    let page1 = this._entryImages(first.doc);
+    let page1 = this._entryImages(first.doc, first.body);
 
     // 动漫 / AI 大图集：正文可能为空，走 gallery API
     if (page1.length < 2) {
@@ -503,7 +660,7 @@ Park.register({
       for (let p = start; p < start + 4 && p <= maxPage; p++) {
         batch.push(
           this._doc(`${base}${p}/`)
-            .then((r) => this._entryImages(r.doc))
+            .then((r) => this._entryImages(r.doc, r.body))
             .catch(() => [])
         );
       }
@@ -527,6 +684,16 @@ Park.register({
       if (na && nb && na !== nb) return na - nb;
       return a.localeCompare(b);
     });
+
+    // 仅提供打包下载、无在线原图的图集：至少返回封面，避免详情「无效结果」
+    if (!all.length) {
+      const og =
+        first.doc.querySelector('meta[property="og:image"]')?.getAttribute('content') ||
+        first.doc.querySelector('meta[name="twitter:image"]')?.getAttribute('content') ||
+        '';
+      const cover = this._abs(first.url, og);
+      if (cover) all.push(cover);
+    }
 
     return {
       images: all,
@@ -569,11 +736,14 @@ Park.register({
     const conf = this._FEED[key] || this._FEED.cosplay;
     const url = conf.page(page);
     const { doc, url: finalUrl } = await this._doc(url);
-    const items = this._listFromDoc(doc, finalUrl);
+    const items =
+      key === 'models'
+        ? this._listModelsFromDoc(doc, finalUrl)
+        : this._listFromDoc(doc, finalUrl);
     return {
       items,
       page,
-      hasNext: this._hasNext(doc) || items.length >= 8,
+      hasNext: this._hasNext(doc) || items.length >= (key === 'models' ? 6 : 8),
     };
   },
 
@@ -598,6 +768,42 @@ Park.register({
   },
 
   async detail(id) {
+    id = String(id || '');
+
+    // 模型主页：章节 = 该模特的各图集
+    if (id.startsWith('model:')) {
+      const slug = id.slice(6);
+      const url = `https://hub.pixibb.com/model/${encodeURIComponent(slug)}/`;
+      const { doc, url: finalUrl } = await this._doc(url);
+      const albums = this._modelAlbumsFromDoc(doc, finalUrl);
+      if (!albums.length) throw Park.error('NOT_FOUND', '该模特暂无图集');
+      const h1 =
+        doc.querySelector('h1') ||
+        doc.querySelector('meta[property="og:title"]');
+      const title = this._cleanTitle(
+        h1 ? h1.getAttribute?.('content') || Park.html.text(h1) : slug
+      ) || slug;
+      const og =
+        doc.querySelector('meta[property="og:image"]')?.getAttribute('content') ||
+        albums[0].cover ||
+        '';
+      return {
+        id,
+        title,
+        cover: this._abs(finalUrl, og) || albums[0].cover,
+        url: finalUrl,
+        mediaKind: 'comic',
+        pages: albums.length,
+        description: `共 ${albums.length} 个图集`,
+        chapters: albums.map((a, i) => ({
+          id: a.id,
+          title: a.title,
+          pages: 1,
+        })),
+        thumbnails: albums.map((a) => a.cover).filter(Boolean),
+      };
+    }
+
     const {
       images,
       firstDoc,
@@ -655,7 +861,13 @@ Park.register({
     };
   },
 
-  async chapter(id) {
+  async chapter(id, chapterId) {
+    // 模型下的某个图集
+    if (String(id || '').startsWith('model:') && chapterId) {
+      const { images } = await this._collectAllImages(chapterId);
+      if (!images.length) throw Park.error('PARSE', '图集图片为空');
+      return { id: String(chapterId), pages: images.map((url) => ({ url })) };
+    }
     const { images } = await this._collectAllImages(id);
     if (!images.length) throw Park.error('PARSE', '图集图片为空');
     return {

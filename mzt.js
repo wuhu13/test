@@ -1,7 +1,7 @@
 /**
  * HentaiPark 插件 - 妹子图 (mzt.111404.xyz)
  * key: mzt
- * v0.0.3 - 标签筛选对齐官网 + 详情页图片预览（对齐官方写真插件）
+ * v0.0.4 - 对齐官方写真插件：detail.thumbnails 详情预览 + chapters:null
  */
 (function () {
   'use strict';
@@ -43,14 +43,14 @@
     while (cache.size > 60) cache.delete(cache.keys().next().value);
   }
 
-  function pagesFrom(raw) {
+  function pageList(raw) {
     const urls = Array.isArray(raw && raw.urls) ? raw.urls.map(absUrl).filter(Boolean) : [];
     return urls.map((url) => ({ url }));
   }
 
   function itemFrom(raw) {
     if (!raw || !Number.isSafeInteger(raw.id) || raw.id < 1) return null;
-    const pages = pagesFrom(raw);
+    const pages = pageList(raw);
     if (!pages.length) return null;
     const title = String(raw.title || '').trim() || `图集 ${raw.id}`;
     return {
@@ -98,12 +98,12 @@
   Park.register({
     key: 'mzt',
     name: '妹子图',
-    version: '0.0.3',
+    version: '0.0.4',
     minAppVersion: '0.13.6',
     type: 'comic',
     category: 'gallery',
     color: '#1b61c9',
-    description: '妹子图写真图集（XIUREN / 微密圈 / Cosplay 等），标签筛选对齐官网，详情支持整套图片预览与阅读',
+    description: '妹子图写真图集（XIUREN / 微密圈 / Cosplay 等），标签筛选对齐官网，详情页 thumbnails 预览对齐官方写真插件',
     homepage: BASE,
     domains: [
       'mzt.111404.xyz',
@@ -174,41 +174,29 @@
       };
     },
 
+    // 对齐官方 cosplaytele / nudecosplay：
+    // - thumbnails: 详情页预览图网格
+    // - chapters: null 表示单图集，直接用 chapter() 读全部图片
     async detail(id) {
       const raw = await fetchOne(this, id);
-      const it = itemFrom(raw);
-      if (!it) throw Park.error('NOT_FOUND', '此图集没有可用图片');
-      const pages = pagesFrom(raw);
-      // 详情页预览：返回前若干张缩略信息 + 完整章节，对齐官方写真插件阅读体验
-      const preview = pages.slice(0, 12).map((p) => p.url);
+      const entry = itemFrom(raw);
+      if (!entry) throw Park.error('NOT_FOUND', '此图集没有可用图片');
+      const pages = pageList(raw);
       return {
-        id: it.id,
-        title: it.title,
-        cover: it.cover,
-        pages: it.pages,
-        uploaded: it.uploaded,
-        url: it.url,
-        // 部分客户端会用 images 做详情页预览条
-        images: preview,
-        chapters: [
-          {
-            id: '1',
-            title: '图集',
-            pages: it.pages,
-          },
-        ],
+        ...entry,
+        chapters: null,
+        authors: [],
+        thumbnails: pages.map((p) => p.url),
+        description: '',
+        tags: [],
       };
     },
 
-    async chapter(id, chapterId) {
+    async chapter(id) {
       const raw = await fetchOne(this, id);
-      const pages = pagesFrom(raw);
+      const pages = pageList(raw);
       if (!pages.length) throw Park.error('NOT_FOUND', '此图集没有可用图片');
-      return {
-        id: String(chapterId || '1'),
-        title: String(raw.title || '').trim() || `图集 ${id}`,
-        pages,
-      };
+      return { pages };
     },
   });
 })();

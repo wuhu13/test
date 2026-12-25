@@ -5,7 +5,7 @@
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.12',
+  version: '0.1.13',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
@@ -325,11 +325,37 @@ Park.register({
     return items;
   },
 
-  /** 从模型主页提取其图集列表（作为章节） */
+  /** 从模型主页提取其图集列表（作为章节）— 排除 Recent Post 侧栏 */
   _modelAlbumsFromDoc(doc, pageUrl) {
     const albums = [];
     const seen = new Set();
+
+    // 截断 Recent Post / 页脚之前的主内容（字符串级不可用，改用 DOM 区域）
+    const banParents = /recent|sidebar|widget|footer|related|popular|quick[- ]?link/i;
+
     for (const a of doc.querySelectorAll('a[href]')) {
+      // 跳过侧栏 / 页脚内链接
+      let skip = false;
+      let el = a;
+      for (let i = 0; i < 8 && el; i++) {
+        const cls = (el.className && String(el.className)) || '';
+        const id = (el.id && String(el.id)) || '';
+        if (banParents.test(cls) || banParents.test(id)) {
+          skip = true;
+          break;
+        }
+        // 文本标题为 Recent Post 的区块
+        if (el.tagName === 'H2' || el.tagName === 'H3' || el.tagName === 'H4') {
+          const ht = Park.html.text(el);
+          if (/recent\s*post|quick\s*links|categories/i.test(ht)) {
+            skip = true;
+            break;
+          }
+        }
+        el = el.parentElement;
+      }
+      if (skip) continue;
+
       const href = a.getAttribute('href') || '';
       let host = '';
       let slug = '';
@@ -337,6 +363,7 @@ Park.register({
         const u = new URL(href, pageUrl);
         const h = u.hostname.replace(/^www\./, '');
         if (!h.endsWith('pixibb.com') && !h.endsWith('pixieugirls.com')) continue;
+        // 只要图集 permalink：/slug/ 单段路径
         const parts = u.pathname.split('/').filter(Boolean);
         if (parts.length !== 1) continue;
         slug = decodeURIComponent(parts[0]);
@@ -345,6 +372,7 @@ Park.register({
         continue;
       }
       if (!this._isWorkSlug(slug)) continue;
+      // 排除明显不是该模特图集的侧栏固定推荐（MyGirl 等可通过后续分页去重）
       const id = host + '/' + slug;
       if (seen.has(id)) continue;
 
@@ -352,7 +380,9 @@ Park.register({
       const img =
         a.querySelector('img') ||
         a.parentElement?.querySelector?.('img') ||
-        a.closest('article, .post, .post-item')?.querySelector?.('img');
+        a.closest('article, .post, .post-item, .tx-post, .entry')?.querySelector?.(
+          'img'
+        );
       if (img) title = img.getAttribute('alt') || '';
       if (!title) title = Park.html.text(a);
       title = this._cleanTitle(title);
@@ -372,6 +402,24 @@ Park.register({
       albums.push({ id, title, cover: cover || undefined });
     }
     return albums;
+  },
+
+  /** 模型主页最大页码 */
+  _modelMaxPage(doc, modelSlug) {
+    let max = 1;
+    const esc = String(modelSlug).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp('/model/' + esc + '/page/(\\d+)/?');
+    for (const a of doc.querySelectorAll('a[href]')) {
+      const href = a.getAttribute('href') || '';
+      const m = href.match(re);
+      if (m) max = Math.max(max, Number(m[1]) || 1);
+    }
+    for (const a of doc.querySelectorAll('a.page-numbers')) {
+      const t = Park.html.text(a);
+      const n = Number(t);
+      if (n) max = Math.max(max, n);
+    }
+    return max;
   },
 
   /**
@@ -819,36 +867,70 @@ Park.register({
   async detail(id) {
     id = String(id || '');
 
-    // 模型主页：章节 = 该模特的各图集
+    // 模型主页：章节 = 该模特全部图集（翻页，排除侧栏 Recent Post）
     if (id.startsWith('model:')) {
       const slug = id.slice(6);
-      const url = `https://hub.pixibb.com/model/${encodeURIComponent(slug)}/`;
-      const { doc, url: finalUrl } = await this._doc(url);
-      const albums = this._modelAlbumsFromDoc(doc, finalUrl);
+      const base = `https://hub.pixibb.com/model/${encodeURIComponent(slug)}/`;
+      const first = await this._doc(base);
+      const maxPage = Math.min(this._modelMaxPage(first.doc, slug), 30);
+      const seen = new Set();
+      const albums = [];
+      const addAll = (list) => {
+        for (const a of list) {
+          if (seen.has(a.id)) continue;
+          seen.add(a.id);
+          albums.push(a);
+        }
+      };
+      addAll(this._modelAlbumsFromDoc(first.doc, first.url));
+
+      for (let start = 2; start <= maxPage; start += 4) {
+        const batch = [];
+        for (let p = start; p < start + 4 && p <= maxPage; p++) {
+          batch.push(
+            this._doc(`${base}page/${p}/`)
+              .then((r) => this._modelAlbumsFromDoc(r.doc, r.url))
+              .catch(() => [])
+          );
+        }
+        const parts = await Promise.all(batch);
+        let added = 0;
+        for (const list of parts) {
+          const before = albums.length;
+          addAll(list);
+          added += albums.length - before;
+        }
+        if (!added) break;
+      }
+
       if (!albums.length) throw Park.error('NOT_FOUND', '该模特暂无图集');
       const h1 =
-        doc.querySelector('h1') ||
-        doc.querySelector('meta[property="og:title"]');
-      const title = this._cleanTitle(
-        h1 ? h1.getAttribute?.('content') || Park.html.text(h1) : slug
-      ) || slug;
+        first.doc.querySelector('h1') ||
+        first.doc.querySelector('meta[property="og:title"]');
+      const title =
+        this._cleanTitle(
+          h1 ? h1.getAttribute?.('content') || Park.html.text(h1) : slug
+        ) || slug;
       const og =
-        doc.querySelector('meta[property="og:image"]')?.getAttribute('content') ||
+        first.doc.querySelector('meta[property="og:image"]')?.getAttribute(
+          'content'
+        ) ||
         albums[0].cover ||
         '';
       return {
         id,
         title,
-        cover: this._abs(finalUrl, og) || albums[0].cover,
-        url: finalUrl,
+        cover: this._abs(first.url, og) || albums[0].cover,
+        url: first.url,
         mediaKind: 'comic',
         pages: albums.length,
-        description: `共 ${albums.length} 个图集`,
-        chapters: albums.map((a, i) => ({
+        description: `共 ${albums.length} 个图集（已翻 ${maxPage} 页）`,
+        chapters: albums.map((a) => ({
           id: a.id,
           title: a.title,
           pages: 1,
         })),
+        // 预览用封面；阅读器可能只先显示前 12，点「加载更多」继续
         thumbnails: albums.map((a) => a.cover).filter(Boolean),
       };
     }

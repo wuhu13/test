@@ -3,11 +3,20 @@
  *   type:comic + category:gallery, chapters:null, detail.thumbnails → 预览网格
  * Content via WordPress REST API (all images in one post body; no HTML pagination).
  * Entry: https://bswz.ssuu.uk/ → https://www.4khd.com/
- * v1.1.0
+ * Primary image mirrors: https://jmlva.uuss.uk/ , https://gknra.uuss.uk/
+ * v1.1.1
  */
 const BASE = 'https://www.4khd.com';
 const API = BASE + '/wp-json/wp/v2/posts';
 const PAGE_SIZE = 12;
+
+const IMAGE_MIRRORS = [
+  'https://jmlva.uuss.uk',
+  'https://gknra.uuss.uk'
+];
+const PRIMARY_IMAGE_HOST = IMAGE_MIRRORS[0];
+
+const IMAGE_HOSTS_RE = /(?:jmlva|gknra)\.uuss\.uk|pic\.4khd\.com|i[0-3]\.wp\.com/i;
 
 function textOf(value) {
   return String(value == null ? '' : value)
@@ -39,7 +48,46 @@ function isImageUrl(url) {
   if (!url || !/^https:\/\//i.test(url)) return false;
   if (/logo|avatar|icon|sprite|emoji|smiley|badge|blank\.(gif|png)/i.test(url)) return false;
   return /\.(jpe?g|png|webp|gif|avif)(?:[?#]|$)/i.test(url) ||
-         /pic\.4khd\.com|i[0-3]\.wp\.com/i.test(url);
+         IMAGE_HOSTS_RE.test(url);
+}
+
+function buildMirrorUrls(rawUrl) {
+  const normalized = abs(rawUrl, PRIMARY_IMAGE_HOST);
+  if (!normalized) return [];
+  try {
+    const u = new URL(normalized);
+    const suffix = u.pathname + u.search + u.hash;
+    const candidates = IMAGE_MIRRORS.map((origin) => origin + suffix);
+    if (!IMAGE_MIRRORS.some((m) => normalized.startsWith(m + '/'))) {
+      candidates.push(normalized);
+    }
+    return Array.from(new Set(candidates));
+  } catch (_) {
+    return [normalized];
+  }
+}
+
+function rewriteImageUrl(rawUrl) {
+  const candidates = buildMirrorUrls(rawUrl);
+  return candidates[0] || '';
+}
+
+function imageHeadersFor(url) {
+  let referer = PRIMARY_IMAGE_HOST + '/';
+  try {
+    const u = new URL(url);
+    if (u.hostname === 'gknra.uuss.uk') {
+      referer = 'https://gknra.uuss.uk/';
+    } else if (u.hostname === 'jmlva.uuss.uk') {
+      referer = 'https://jmlva.uuss.uk/';
+    } else {
+      referer = BASE + '/';
+    }
+  } catch (_) {}
+  return {
+    Referer: referer,
+    Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+  };
 }
 
 function imagesFromPost(post) {
@@ -49,12 +97,16 @@ function imagesFromPost(post) {
   const out = [];
   const seen = new Set();
   const add = (raw) => {
-    const u = abs(raw, BASE);
+    const u = abs(raw, PRIMARY_IMAGE_HOST);
     if (!u || !isImageUrl(u)) return;
-    const key = u.replace(/[?&]w=\d+/g, '').replace(/[?&]resize=[^&]+/g, '');
+    const rewritten = rewriteImageUrl(u) || u;
+    const key = rewritten
+      .replace(/^https?:\/\/[^/]+/, '')
+      .replace(/[?&]w=\d+/g, '')
+      .replace(/[?&]resize=[^&]+/g, '');
     if (seen.has(key)) return;
     seen.add(key);
-    out.push(u);
+    out.push(rewritten);
   };
   for (const img of doc.querySelectorAll('img')) {
     for (const attr of ['data-src', 'data-original', 'data-lazy-src', 'src']) {
@@ -73,7 +125,10 @@ function featuredImage(post) {
   try {
     const media = post._embedded && post._embedded['wp:featuredmedia'];
     const m = Array.isArray(media) && media[0];
-    if (m && m.source_url) return abs(m.source_url, BASE);
+    if (m && m.source_url) {
+      const u = abs(m.source_url, PRIMARY_IMAGE_HOST);
+      return rewriteImageUrl(u) || u;
+    }
   } catch (_) {}
   return '';
 }
@@ -132,17 +187,25 @@ async function fetchPost(source, id) {
 Park.register({
   key: 'zopac4khd',
   name: '4KHD 3次元美图',
-  version: '1.1.0',
+  version: '1.1.1',
   minAppVersion: '0.9.2',
   type: 'comic',
   category: 'gallery',
-  description: '4KHD 真人写真、Cosplay 与图片套图。官方 gallery 预览网格（thumbnails）。入口 bswz.ssuu.uk',
+  description: '4KHD 真人写真、Cosplay 与图片套图。主图源 jmlva.uuss.uk / gknra.uuss.uk，入口 bswz.ssuu.uk',
   homepage: 'https://bswz.ssuu.uk/',
-  domains: ['bswz.ssuu.uk', 'zopac.ssuu.uk', '4khd.com', 'www.4khd.com', 'm.4khd.com'],
+  domains: [
+    'bswz.ssuu.uk',
+    'zopac.ssuu.uk',
+    'jmlva.uuss.uk',
+    'gknra.uuss.uk',
+    '4khd.com',
+    'www.4khd.com',
+    'm.4khd.com'
+  ],
   language: 'zh',
   network: { mode: 'browser', origin: BASE, vpnHint: true },
   imageHeaders: {
-    Referer: BASE + '/',
+    Referer: PRIMARY_IMAGE_HOST + '/',
     Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
   },
   browseLayout: 'grid',
@@ -160,6 +223,7 @@ Park.register({
   ],
   idPattern: '^\\d+$',
   BASE,
+  IMAGE_MIRRORS,
 
   async feed(key, { page = 1 } = {}) {
     const p = Math.max(1, Math.floor(Number(page) || 1));
@@ -227,9 +291,7 @@ Park.register({
       description: textOf(post.excerpt && post.excerpt.rendered) || '',
       authors: [],
       uploaded: post.date ? String(post.date).slice(0, 10) : '',
-      // official gallery pattern (cosplaytele): null → 预览网格, not chapter list
       chapters: null,
-      // drives 预览 thumbnail grid
       thumbnails: images.map((u) => u)
     };
   },
@@ -243,10 +305,8 @@ Park.register({
     return {
       pages: images.map((url) => ({
         url,
-        headers: {
-          Referer: BASE + '/',
-          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
-        }
+        mirrors: buildMirrorUrls(url),
+        headers: imageHeadersFor(url)
       }))
     };
   },

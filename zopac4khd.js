@@ -1,15 +1,19 @@
 /* 4KHD gallery source for HentaiPark.
- * type:comic + category:gallery, chapters:null, detail.thumbnails → 预览网格
- * WP REST API；入口 jmlva/gknra 可打开但只是 SW 壳，列表数据仍在 www.4khd.com
- * v1.3.0：多线路 API（自定义反代 → 主站 → allorigins 兜底）+ 图床优先 pic.4khd/i*.wp
+ * 直连优先：jmlva/gknra/bswz（浏览器 SW 反代后可出 JSON），图床 img.ssuu.uk
+ * API 失败则回落 www.4khd.com / allorigins
+ * v1.4.0
  */
 const ORIGIN = 'https://www.4khd.com';
-const PAGE_SIZE = 12;
-
-// 公共 CORS 反代兜底（主站不可达时）；可被站点设置 apiBase 覆盖
-const PUBLIC_API_PROXIES = [
-  'https://api.allorigins.win/raw?url=',
+// 用户可直连入口（SW 激活后同源 /wp-json 可用）
+const MIRRORS = [
+  'https://jmlva.uuss.uk',
+  'https://gknra.uuss.uk',
+  'https://bswz.ssuu.uk',
+  'https://xcshn.uuss.uk',
 ];
+const PRIMARY = MIRRORS[0];
+const PAGE_SIZE = 12;
+const PUBLIC_API_PROXIES = ['https://api.allorigins.win/raw?url='];
 
 function textOf(value) {
   return String(value == null ? '' : value)
@@ -48,31 +52,38 @@ function isImageUrl(url) {
   );
 }
 
+/** 抽出图床路径（/-ID/... 或 /pic 后路径） */
 function picPathFromUrl(url) {
   const s = String(url || '');
   let m = s.match(/pic\.4khd\.com(\/[^?\s"'<>]+)/i);
   if (m) return m[1];
   m = s.match(/img\.ssuu\.uk(\/-[^?\s"'<>]+)/i);
   if (m) return m[1];
-  m = s.match(/googleusercontent\.com(\/-[^?\s"'<>]+)/i);
+  m = s.match(/(?:yt\d|lh\d|ci\d)\.googleusercontent\.com(\/-[^?\s"'<>]+)/i);
+  if (m) return m[1];
+  m = s.match(/i[0-3]\.wp\.com\/(?:pic\.4khd\.com|yt\d\.googleusercontent\.com)(\/[^?\s"'<>]+)/i);
   if (m) return m[1];
   return '';
 }
 
-/** 主链 pic.4khd（301→googleusercontent），备用 i*.wp / img.ssuu */
+/**
+ * 图床优先 img.ssuu.uk（用户直连可开，302 到 i0.wp/googleusercontent）
+ * 备用：i0.wp.com/pic.4khd、pic.4khd、原链
+ */
 function normalizeImage(url) {
   const raw = abs(url, ORIGIN);
   if (!raw || !isImageUrl(raw)) return null;
   const path = picPathFromUrl(raw);
   if (!path) return { url: raw, fallbacks: [] };
-  const primary = 'https://pic.4khd.com' + path;
+  // 统一成以 / 开头的路径；img.ssuu.uk 要 /-ID 或完整 pic 路径
+  const primary = 'https://img.ssuu.uk' + path;
   const fallbacks = [];
   const push = (u) => {
     if (u && u !== primary && !fallbacks.includes(u)) fallbacks.push(u);
   };
   push('https://i0.wp.com/pic.4khd.com' + path);
   push('https://i1.wp.com/pic.4khd.com' + path);
-  push('https://img.ssuu.uk' + path);
+  push('https://pic.4khd.com' + path);
   if (raw !== primary) push(raw);
   return { url: primary, fallbacks };
 }
@@ -137,7 +148,7 @@ function itemFromPost(post) {
 
 function pageHeaders() {
   return {
-    Referer: ORIGIN + '/',
+    Referer: PRIMARY + '/',
     Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
   };
 }
@@ -155,7 +166,11 @@ function toPageItems(images) {
   });
 }
 
-/** 组装候选 API 根：自定义反代 → 主站 → 公共 CORS 前缀 */
+function looksLikeShellOrHtml(text) {
+  const s = String(text || '').trim().slice(0, 80).toLowerCase();
+  return s.startsWith('<!doctype') || s.startsWith('<html') || s.startsWith('<head');
+}
+
 function apiCandidates(source) {
   const list = [];
   let custom = '';
@@ -163,10 +178,14 @@ function apiCandidates(source) {
     custom = String((source.settings && source.settings.apiBase) || '').trim();
   } catch (_) {}
   if (custom) {
-    // 支持两种填法：
-    // 1) https://my-worker.example.com   → 拼 /wp-json/...
-    // 2) https://proxy/?url=             → 把完整 API URL 接在后面
-    list.push({ kind: custom.includes('url=') || custom.endsWith('?') ? 'prefix' : 'origin', value: custom.replace(/\/+$/, '') });
+    list.push({
+      kind: custom.includes('url=') || custom.endsWith('?') ? 'prefix' : 'origin',
+      value: custom.replace(/\/+$/, ''),
+    });
+  }
+  // 直连镜像优先（浏览器模式 + SW 后 /wp-json 可用）
+  for (const m of MIRRORS) {
+    list.push({ kind: 'origin', value: m });
   }
   list.push({ kind: 'origin', value: ORIGIN });
   for (const p of PUBLIC_API_PROXIES) {
@@ -176,14 +195,23 @@ function apiCandidates(source) {
 }
 
 function buildApiUrl(candidate, pathAndQuery) {
-  // pathAndQuery 形如 /wp-json/wp/v2/posts?page=1
   if (candidate.kind === 'prefix') {
     return candidate.value + encodeURIComponent(ORIGIN + pathAndQuery);
   }
   return candidate.value + pathAndQuery;
 }
 
+async function warmMirror(source) {
+  // 浏览器模式下先打一次首页，尽量挂上镜像 SW，后续同源 /wp-json 才有数据
+  if (warmMirror._done) return;
+  warmMirror._done = true;
+  try {
+    await source.http.get(PRIMARY + '/');
+  } catch (_) {}
+}
+
 async function httpGetJson(source, pathAndQuery) {
+  await warmMirror(source);
   const candidates = apiCandidates(source);
   let lastErr = null;
   for (const c of candidates) {
@@ -194,17 +222,39 @@ async function httpGetJson(source, pathAndQuery) {
         lastErr = Park.error('HTTP', '4KHD 请求失败：' + response.status, {
           status: response.status,
         });
-        // 404 on primary is real not-found; on proxy try next
         if (response.status === 404 && c.value === ORIGIN) {
           throw Park.error('NOT_FOUND', '作品不存在');
         }
+        continue;
+      }
+      // 镜像未激活 SW 时会返回入口 HTML 壳，跳过
+      let rawText = '';
+      try {
+        if (typeof response.text === 'function') rawText = response.text();
+      } catch (_) {}
+      if (rawText && looksLikeShellOrHtml(rawText)) {
+        lastErr = Park.error('PARSE', '镜像返回入口页（SW 未就绪），试下一条线路');
         continue;
       }
       let data;
       try {
         data = response.json();
       } catch (_) {
-        lastErr = Park.error('PARSE', '4KHD 返回数据无法解析');
+        // 有的实现 text/json 互斥，再试 text 解析
+        try {
+          const t = rawText || (typeof response.text === 'function' ? response.text() : '');
+          if (looksLikeShellOrHtml(t)) {
+            lastErr = Park.error('PARSE', '镜像返回入口页，试下一条线路');
+            continue;
+          }
+          data = JSON.parse(t);
+        } catch (e2) {
+          lastErr = Park.error('PARSE', '4KHD 返回数据无法解析');
+          continue;
+        }
+      }
+      if (data == null) {
+        lastErr = Park.error('PARSE', '4KHD 返回空数据');
         continue;
       }
       return { data, response, via: c.value };
@@ -217,7 +267,7 @@ async function httpGetJson(source, pathAndQuery) {
     lastErr ||
     Park.error(
       'NETWORK',
-      '无法连接 4KHD API。浏览器能开 jmlva/gknra 只是入口页；列表需访问 www.4khd.com。请开 VPN，或在站点设置里填写可直连的 API 反代地址。'
+      '无法连接 4KHD。请确认可打开 jmlva.uuss.uk；或在站点设置填写 API 反代。'
     )
   );
 }
@@ -247,19 +297,20 @@ async function fetchPost(source, id) {
 Park.register({
   key: 'zopac4khd',
   name: '4KHD 3次元美图',
-  version: '1.3.0',
+  version: '1.4.0',
   minAppVersion: '0.9.2',
   type: 'comic',
   category: 'gallery',
   description:
-    '4KHD 真人写真、Cosplay。列表走 www.4khd.com API（可设反代）；图床优先 pic.4khd/i*.wp。jmlva/gknra 仅入口壳。',
+    '4KHD 直连：API 优先 jmlva/gknra/bswz，图床 img.ssuu.uk。镜像 SW 未就绪时自动回落主站/公共反代。',
   homepage: 'https://jmlva.uuss.uk/',
   domains: [
     'jmlva.uuss.uk',
     'gknra.uuss.uk',
     'bswz.ssuu.uk',
-    'zopac.ssuu.uk',
+    'xcshn.uuss.uk',
     'img.ssuu.uk',
+    'ssuu.gghh.uk',
     'allorigins.win',
     '4khd.com',
     'www.4khd.com',
@@ -268,28 +319,30 @@ Park.register({
     'img.4khd.com',
   ],
   language: 'zh',
-  network: { mode: 'browser', origin: ORIGIN, vpnHint: true },
+  // origin 用可直连镜像，便于浏览器模式挂上 SW 后同源拉 /wp-json
+  network: { mode: 'browser', origin: PRIMARY, vpnHint: false },
   imageHeaders: {
-    Referer: ORIGIN + '/',
+    Referer: PRIMARY + '/',
     Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
   },
   imageNetwork: {
     mode: 'browser',
-    origin: ORIGIN,
+    origin: PRIMARY,
     headers: {
-      Referer: ORIGIN + '/',
+      Referer: PRIMARY + '/',
       Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
     },
     domains: [
-      'pic.4khd.com',
-      'img.4khd.com',
+      'img.ssuu.uk',
+      'jmlva.uuss.uk',
+      'gknra.uuss.uk',
+      'bswz.ssuu.uk',
       'i0.wp.com',
       'i1.wp.com',
       'i2.wp.com',
       'i3.wp.com',
-      'img.ssuu.uk',
-      'jmlva.uuss.uk',
-      'gknra.uuss.uk',
+      'pic.4khd.com',
+      'img.4khd.com',
       'yt3.googleusercontent.com',
       'yt4.googleusercontent.com',
       'lh3.googleusercontent.com',
@@ -309,7 +362,7 @@ Park.register({
       label: 'API 反代地址（可选）',
       default: '',
       description:
-        '主站 www.4khd.com 被墙时填写。支持：① 反代根 https://你的域名（自动拼 /wp-json/...）；② CORS 前缀 https://xxx/?url=。留空则主站失败后自动试公共反代。',
+        '优先于内置线路。① https://你的域名 → 拼 /wp-json/...；② https://xxx/?url= CORS 前缀。一般留空即可。',
     },
   ],
   browseLayout: 'grid',
@@ -324,11 +377,12 @@ Park.register({
   linkPatterns: [
     '4khd\\.com/content/\\d+/[^/]+\\.html',
     '4khd\\.com/(?:\\?p=|archives/)(\\d+)',
+    'jmlva\\.uuss\\.uk/content/\\d+/[^/]+\\.html',
     'jmlva\\.uuss\\.uk/.*',
     'gknra\\.uuss\\.uk/.*',
   ],
   idPattern: '^\\d+$',
-  BASE: ORIGIN,
+  BASE: PRIMARY,
 
   async feed(key, { page = 1 } = {}) {
     const p = Math.max(1, Math.floor(Number(page) || 1));
@@ -385,7 +439,9 @@ Park.register({
     if (!images.length) throw Park.error('PARSE', '未解析到图集图片');
     const title = textOf(post.title && post.title.rendered) || '4KHD ' + key;
     const cover = featuredImage(post) || images[0].url;
-    const url = abs(post.link, ORIGIN) || ORIGIN + '/?p=' + key;
+    const url =
+      abs(post.link, ORIGIN) ||
+      PRIMARY + '/?p=' + key;
     return {
       id: key,
       title,

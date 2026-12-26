@@ -1,10 +1,10 @@
 {
   "key": "zopac4khd",
-  "name": "4KHD 3次元美图",
-  "version": "1.1.1",
+  "name": "4KHD 三次元美图",
+  "version": "1.2.0",
   "type": "comic",
   "category": "gallery",
-  "description": "4KHD 真人写真、Cosplay。官方 gallery 预览（chapters:null + thumbnails）。主图源 jmlva.uuss.uk / gknra.uuss.uk，入口 bswz.ssuu.uk",
+  "description": "4KHD 真人写真、Cosplay。官方 gallery 预览（chapters:null + thumbnails）。入口 bswz.ssuu.uk",
   "homepage": "https://bswz.ssuu.uk/",
   "script": "zopac4khd.js",
   "minAppVersion": "0.9.2"

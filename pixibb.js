@@ -1,11 +1,11 @@
 /**
  * PixiBB Cosplay（完整分页版）
- * v0.1.4：筛选对齐 hub 六分类；过滤分类/导航伪条目；列表只取文章卡片。
+ * v0.1.14：模型页预览图与章节按索引一一对应，点第 N 张预览进第 N 章。
  */
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.13',
+  version: '0.1.14',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
@@ -917,21 +917,24 @@ Park.register({
         ) ||
         albums[0].cover ||
         '';
+      const modelCover = this._abs(first.url, og) || albums[0].cover || '';
+      // 预览图与章节必须一一对应：第 i 张缩略图 → 第 i 个章节。
+      // 不能 filter 掉无封面项，否则索引错位，点预览会全部落到第一章。
+      const chapters = albums.map((a) => ({
+        id: a.id,
+        title: a.title || a.id,
+      }));
+      const thumbnails = albums.map((a) => a.cover || modelCover || '');
       return {
         id,
         title,
-        cover: this._abs(first.url, og) || albums[0].cover,
+        cover: modelCover || undefined,
         url: first.url,
         mediaKind: 'comic',
         pages: albums.length,
         description: `共 ${albums.length} 个图集（已翻 ${maxPage} 页）`,
-        chapters: albums.map((a) => ({
-          id: a.id,
-          title: a.title,
-          pages: 1,
-        })),
-        // 预览用封面；阅读器可能只先显示前 12，点「加载更多」继续
-        thumbnails: albums.map((a) => a.cover).filter(Boolean),
+        chapters,
+        thumbnails,
       };
     }
 
@@ -1025,6 +1028,15 @@ Park.register({
   },
 
   async thumbnails(id) {
+    id = String(id || '');
+    // 模型页：预览 = 各图集封面，顺序与 chapters 一致；不走图集取图逻辑
+    if (id.startsWith('model:')) {
+      const detail = await this.detail(id);
+      return {
+        thumbnails: Array.isArray(detail.thumbnails) ? detail.thumbnails : [],
+        hasNext: false,
+      };
+    }
     const { images } = await this._collectAllImages(id);
     return { thumbnails: images, hasNext: false };
   },

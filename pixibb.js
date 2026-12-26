@@ -1,11 +1,11 @@
 /**
  * PixiBB Cosplay（完整分页版）
- * v0.1.14：模型页预览图与章节按索引一一对应，点第 N 张预览进第 N 章。
+ * v0.1.15：优先序号展开取图、加大翻页并发，加快进阅读器与出图。
  */
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.14',
+  version: '0.1.15',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
@@ -44,14 +44,19 @@ Park.register({
     'pixieugirls\\.com/([^/?#]+)/?',
   ],
   idPattern: '^(?:model:)?[\\w.\\-]{2,240}$',
+  // 封面/正文图：Referer + 接受 webp，便于原生通道优先命中
   imageHeaders: {
     Referer: 'https://hub.pixibb.com/',
+    Accept: 'image/webp,image/apng,image/*,*/*;q=0.8',
   },
   network: { mode: 'auto', vpnHint: true },
+  // 声明后应用仍会先试原生请求，失败再走浏览器并记住主机策略
   imageNetwork: {
     mode: 'browser',
+    origin: 'https://hub.pixibb.com',
     headers: {
-      Referer: 'https://cosplay.pixibb.com/',
+      Referer: 'https://hub.pixibb.com/',
+      Accept: 'image/webp,image/apng,image/*,*/*;q=0.8',
       'User-Agent':
         'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
     },
@@ -710,6 +715,7 @@ Park.register({
 
     let page1 = this._entryImages(first.doc, first.body);
 
+    // 正文 DOM 图少时再走 gallery API（动漫/AI 大图集）
     if (page1.length < 2) {
       const apiImgs = await this._galleryApiImages(first.doc, first.url);
       if (apiImgs.length) page1 = apiImgs;
@@ -717,44 +723,52 @@ Park.register({
 
     const maxPage = this._maxPage(first.doc, slug);
 
-    // 多页图集：优先翻页抓真实 URL（序号展开可能 404）
-    // 单页且标题声明张数：再尝试序号展开
-    if (maxPage <= 1) {
+    const pack = (images) => ({
+      images,
+      firstDoc: first.doc,
+      firstUrl: first.url,
+      firstBody: first.body,
+      rawTitle,
+      totalPhotos,
+      maxPage,
+      host,
+      slug,
+    });
+
+    // 1) 优先序号展开：CDN 多为 path-001.jpg … path-N.jpg，一次拼完即可阅读，免翻页
+    //    多页图集同样适用（首页已露出连续编号样本即可推全量）
+    if (page1.length >= 1 && totalPhotos >= 2) {
       const expanded = this._expandSequential(page1, totalPhotos);
       if (expanded && expanded.length >= Math.max(page1.length, 2)) {
-        return {
-          images: expanded,
-          firstDoc: first.doc,
-          firstUrl: first.url,
-          firstBody: first.body,
-          rawTitle,
-          totalPhotos,
-          maxPage,
-          host,
-          slug,
-        };
+        // 样本覆盖到总张数的大部分，或样本已含连续编号时直接用展开结果
+        if (
+          expanded.length >= totalPhotos ||
+          expanded.length >= page1.length * 2 ||
+          maxPage <= 1
+        ) {
+          return pack(expanded);
+        }
       }
     }
 
-    if (page1.length >= Math.max(totalPhotos, 8) && maxPage <= 1) {
-      return {
-        images: page1,
-        firstDoc: first.doc,
-        firstUrl: first.url,
-        firstBody: first.body,
-        rawTitle,
-        totalPhotos,
-        maxPage,
-        host,
-        slug,
-      };
+    // 2) 单页且已够张：直接返回
+    if (maxPage <= 1) {
+      if (page1.length >= Math.max(totalPhotos, 2) || page1.length >= 8) {
+        return pack(page1);
+      }
+      const expanded = this._expandSequential(page1, totalPhotos || page1.length);
+      if (expanded && expanded.length > page1.length) return pack(expanded);
+      return pack(page1);
     }
+
+    // 3) 多页：加大并发翻页（一次最多 8 页），尽快凑齐 URL
     const all = [...page1];
     const seen = new Set(page1);
+    const concurrency = 8;
 
-    for (let start = 2; start <= maxPage; start += 4) {
+    for (let start = 2; start <= maxPage; start += concurrency) {
       const batch = [];
-      for (let p = start; p < start + 4 && p <= maxPage; p++) {
+      for (let p = start; p < start + concurrency && p <= maxPage; p++) {
         batch.push(
           this._doc(`${base}${p}/`)
             .then((r) => this._entryImages(r.doc, r.body))
@@ -772,6 +786,8 @@ Park.register({
           }
         }
       }
+      // 已达到标题声明张数则提前结束
+      if (totalPhotos > 0 && all.length >= totalPhotos) break;
       if (added === 0 && start > 2) break;
     }
 
@@ -781,6 +797,14 @@ Park.register({
       if (na && nb && na !== nb) return na - nb;
       return a.localeCompare(b);
     });
+
+    // 翻页结果仍不足时，用序号补全（样本足够即可）
+    if (totalPhotos > all.length && all.length >= 1) {
+      const expanded = this._expandSequential(all, totalPhotos);
+      if (expanded && expanded.length > all.length) {
+        return pack(expanded);
+      }
+    }
 
     // 仅提供打包下载、无在线原图的图集：至少返回封面，避免详情「无效结果」
     if (!all.length) {
@@ -792,17 +816,7 @@ Park.register({
       if (cover) all.push(cover);
     }
 
-    return {
-      images: all,
-      firstDoc: first.doc,
-      firstUrl: first.url,
-      firstBody: first.body,
-      rawTitle,
-      totalPhotos,
-      maxPage,
-      host,
-      slug,
-    };
+    return pack(all);
   },
 
   _extractVideos(doc, body) {

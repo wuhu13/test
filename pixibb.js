@@ -1,11 +1,11 @@
 /**
  * PixiBB Cosplay（完整分页版）
- * v0.1.16：去掉未分类；模特详情图包改 related/series，点击进图包详情页而非直接观看。
+ * v0.1.17：模特详情只保留「图包列表」，去掉同系列/相关作品重复。
  */
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.16',
+  version: '0.1.17',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
@@ -947,13 +947,12 @@ Park.register({
         mediaKind: 'comic',
         pages: albums.length,
         description:
-          `共 ${albums.length} 个图包（已翻 ${maxPage} 页）。点击下方关联作品进入图包详情页。`,
+          `共 ${albums.length} 个图包（已翻 ${maxPage} 页）。点击下方图包列表进入详情页。`,
         // 模特页本身不提供可阅读章节，避免点封面直接观看
         chapters: null,
         singleChapterId: undefined,
         thumbnails: relatedItems.map((a) => a.cover).filter(Boolean),
-        related: relatedItems,
-        series: relatedItems,
+        // 只保留一组，避免「同系列 / 图包列表 / 相关作品」重复三遍
         relatedSections: [
           { title: '图包列表', items: relatedItems },
         ],

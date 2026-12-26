@@ -1,17 +1,17 @@
 /**
  * PixiBB Cosplay（完整分页版）
- * v0.1.15：优先序号展开取图、加大翻页并发，加快进阅读器与出图。
+ * v0.1.16：去掉未分类；模特详情图包改 related/series，点击进图包详情页而非直接观看。
  */
 Park.register({
   key: 'pixibb-cosplay',
   name: 'PixiBB Cosplay',
-  version: '0.1.15',
+  version: '0.1.16',
   minAppVersion: '0.15.0',
   type: 'comic',
   category: 'gallery',
   language: 'en',
   color: '#C44DFF',
-  description: 'PixiBB：角色扮演 / 性感 / 欧洲 / 模型 / 视频 / 未分类等，完整取图',
+  description: 'PixiBB：角色扮演 / 性感 / 欧洲 / 模型 / 视频等；模特图包进详情页再观看',
   homepage: 'https://hub.pixibb.com/',
   domains: [
     'cosplay.pixibb.com',
@@ -43,7 +43,7 @@ Park.register({
     'hub\\.pixibb\\.com/([^/?#]+)/?',
     'pixieugirls\\.com/([^/?#]+)/?',
   ],
-  idPattern: '^(?:model:)?[\\w.\\-]{2,240}$',
+  idPattern: '^(?:model:)?(?:[\\w.-]+\\/)?[\\w.\\-]{2,240}$',
   // 封面/正文图：Referer + 接受 webp，便于原生通道优先命中
   imageHeaders: {
     Referer: 'https://hub.pixibb.com/',
@@ -114,7 +114,6 @@ Park.register({
     { key: 'videos', label: '视频' },
     { key: 'almost-real', label: '几乎是真实的' },
     { key: 'toon', label: '卡通女孩' },
-    { key: 'uncategorized', label: '未分类' },
     { key: 'ai-lookbook', label: 'AI Lookbook' },
   ],
   searchHint: '角色、Coser、作品名',
@@ -932,13 +931,14 @@ Park.register({
         albums[0].cover ||
         '';
       const modelCover = this._abs(first.url, og) || albums[0].cover || '';
-      // 预览图与章节必须一一对应：第 i 张缩略图 → 第 i 个章节。
-      // 不能 filter 掉无封面项，否则索引错位，点预览会全部落到第一章。
-      const chapters = albums.map((a) => ({
+      // 图包作为关联/系列作品：点击进入该图包自己的详情页（预览网格），
+      // 而不是当作章节直接进入阅读器。
+      const relatedItems = albums.map((a) => ({
         id: a.id,
         title: a.title || a.id,
+        cover: a.cover || modelCover || undefined,
+        mediaKind: 'comic',
       }));
-      const thumbnails = albums.map((a) => a.cover || modelCover || '');
       return {
         id,
         title,
@@ -946,9 +946,17 @@ Park.register({
         url: first.url,
         mediaKind: 'comic',
         pages: albums.length,
-        description: `共 ${albums.length} 个图集（已翻 ${maxPage} 页）`,
-        chapters,
-        thumbnails,
+        description:
+          `共 ${albums.length} 个图包（已翻 ${maxPage} 页）。点击下方关联作品进入图包详情页。`,
+        // 模特页本身不提供可阅读章节，避免点封面直接观看
+        chapters: null,
+        singleChapterId: undefined,
+        thumbnails: relatedItems.map((a) => a.cover).filter(Boolean),
+        related: relatedItems,
+        series: relatedItems,
+        relatedSections: [
+          { title: '图包列表', items: relatedItems },
+        ],
       };
     }
 
@@ -1028,9 +1036,13 @@ Park.register({
     ch = ch != null && ch !== '' ? String(ch) : '';
 
     if (workId.startsWith('model:') && ch) {
+      // 兼容旧入口：若仍带章节 id，按图包作品读取
       workId = ch;
     } else if (workId.startsWith('model:') && !ch) {
-      throw Park.error('PARSE', '请选择具体图集章节');
+      throw Park.error(
+        'PARSE',
+        '请在关联作品/系列中选择图包，进入图包详情后再观看'
+      );
     }
 
     const { images, host } = await this._collectAllImages(workId);
@@ -1046,10 +1058,9 @@ Park.register({
     // 模型页：预览 = 各图集封面，顺序与 chapters 一致；不走图集取图逻辑
     if (id.startsWith('model:')) {
       const detail = await this.detail(id);
-      return {
-        thumbnails: Array.isArray(detail.thumbnails) ? detail.thumbnails : [],
-        hasNext: false,
-      };
+      const thumbs = Array.isArray(detail.thumbnails) ? detail.thumbnails : [];
+      // 仅预览封面；完整图包请从 related/series 进入详情页
+      return { thumbnails: thumbs, hasNext: false };
     }
     const { images } = await this._collectAllImages(id);
     return { thumbnails: images, hasNext: false };
